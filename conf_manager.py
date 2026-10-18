@@ -116,6 +116,21 @@ class Utils:
             return None
 
     @staticmethod
+    def extract_llm_response(json_data):
+        try:
+            if isinstance(json_data, dict):
+                return json_data.get('content')
+            if isinstance(json_data, (str, bytes, bytearray)):
+                data = json.loads(json_data)
+                if isinstance(data, dict):
+                    return data.get('content')
+                return str(data)
+            return None
+        except (json.JSONDecodeError, TypeError, KeyError) as e:
+            logger.error(f"Err JSON parsing: {e}")
+            return None
+
+    @staticmethod
     def add_cron_task(task_id: str, function: str, cron_param, description: str = "", args: list | None = None, hidden: str = "yes"):
         try:
             url = f"https://{cfg.agenda_task.host}:{cfg.agenda_task.port}/tasks"
