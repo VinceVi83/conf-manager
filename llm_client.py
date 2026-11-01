@@ -30,6 +30,17 @@ def _process_llm_result(response):
 
 def get_llm_config(mode: str = 'instruct'):
     configs = {
+        'extract': {
+            'model': 'qwen2.5:3b',
+            'options': {
+                'num_predict': 512,
+                'temperature': 0.0, 
+                'top_p': 0.5, 'top_k': 10,
+                'repeat_penalty': 1.0,
+                'presence_penalty': 0.0,
+                'frequency_penalty': 0.0,
+            }
+        },
         'instruct': {
             'model': 'qwen2.5:3b',
             'options': {
