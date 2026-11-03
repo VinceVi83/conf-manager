@@ -269,6 +269,14 @@ class Utils:
                 return r.content[0].text
         return asyncio.run(_call())
 
+    @staticmethod
+    def call_mcp_tool(tool_name: str, **kwargs) -> str:
+        async def _call():
+            async with Client(f"http://{cfg.dllb_skills.host}:{cfg.dllb_skills.port}/sse") as client:
+                r = await client.call_tool(tool_name, kwargs)
+                return r.content[0].text
+        return asyncio.run(_call())
+
 class CfgConfig(SimpleNamespace):
     """
     Configuration container built on SimpleNamespace with dict-like access support.
@@ -739,3 +747,4 @@ if __name__ == "__main__":
     cfg.display()
     # Utils.call_ask("Eteindre la lumière dans la cuisine")
     # path = Utils.create_vocal("test")
+    print(json.loads(Utils.call_mcp_tool("get_next_concert")))
