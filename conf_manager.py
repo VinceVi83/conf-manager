@@ -1,6 +1,7 @@
 import sys
 import logging
 import yaml
+from typing import Any
 import shutil
 from enum import Enum
 import socket
@@ -10,6 +11,8 @@ import requests
 import secrets
 import urllib3
 import asyncio
+import inspect
+from functools import wraps
 from fastmcp import Client
 from pathlib import Path
 from datetime import datetime, timedelta
@@ -18,50 +21,11 @@ project_root = Path(__file__).parent.parent
 from types import SimpleNamespace
 
 logger = logging.getLogger(__name__)
+_logging_configured = False
 
-class Utils:
-    """
-    Collection of static utility methods for configuration traversal and network info.
+from pathlib import Path
 
-    Provides helper functions commonly used across projects:
-    - Deep attribute access for nested configuration objects
-    - Local IP address detection
-
-    All methods are static and can be called without instantiation.
-
-    Usage:
-        value = Utils.deep_getattr(cfg, 'section.sub.key', 'default')
-        ip = Utils.get_local_ip()
-    """
-    @staticmethod
-    def deep_getattr(obj, path, default=None):
-        if not path:
-            return obj
-        parts = path.split('.')
-        current = obj
-        for part in parts:
-            if current is None:
-                return default
-            try:
-                current = getattr(current, part)
-            except AttributeError:
-                return default
-        return current
-
-    @staticmethod
-    def format_result(result):
-        if isinstance(result, dict):
-            try:
-                formatted_items = []
-                for k, v in result.items():
-                    formatted_items.append(f"{k}:{v}")
-                return ",".join(formatted_items)
-            except Exception:
-                return str(result)
-        return str(result)
-
-    @staticmethod
-    def get_local_ip():
+def get_local_ip():
         try:
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             s.connect(('8.8.8.8', 80))
@@ -71,211 +35,61 @@ class Utils:
         except Exception:
             return '127.0.0.1'
 
-    @staticmethod
-    def get_server_ip():
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+def deep_getattr(obj, path, default=None):
+    if not path:
+        return obj
+    parts = path.split('.')
+    current = obj
+    for part in parts:
+        if current is None:
+            return default
         try:
-            s.connect(("8.8.8.8", 80))
-            ip = s.getsockname()[0]
-        except Exception:
-            ip = "127.0.0.1"
-        finally:
-            s.close()
-        return ip
+            current = getattr(current, part)
+        except AttributeError:
+            return default
+    return current
 
-    @staticmethod
-    def send_discord_notification(message, channel=None, files=None):
-        if getattr(cfg, 'discord', None) is None:
-            logger.info("Discord not configured")
-            return
-        def post_request():
-            try:
-                if channel is not None:
-                    channel_name = channel
-                else:
-                    channel_name = cfg.discord.channel
-                payload = {
-                    "channel_name": channel_name,
-                    "msg": message,
-                    "attachments": files if files else []
-                }
-                logger.info(f"Sending Discord notification http://{cfg.discord.host}:{cfg.discord.port}/send")
-                requests.post(f"http://{cfg.discord.host}:{cfg.discord.port}/send",
-                              json=payload,
-                              timeout=5)
-            except Exception as e:
-                logger.error(f"Discord notification failed: {e}")
-        threading.Thread(target=post_request, daemon=False).start()
-
-    @staticmethod
-    def str_to_dict(json_str):
-        try:
-            return json.loads(json_str)
-        except json.JSONDecodeError as e:
-            print(f"Err JSON parseing: {e}")
-            return None
-
-    @staticmethod
-    def extract_llm_response(json_data):
-        try:
-            if isinstance(json_data, dict):
-                return json_data.get('content')
-            if isinstance(json_data, (str, bytes, bytearray)):
-                data = json.loads(json_data)
-                if isinstance(data, dict):
-                    return data.get('content')
-                return str(data)
-            return None
-        except (json.JSONDecodeError, TypeError, KeyError) as e:
-            logger.error(f"Err JSON parsing: {e}")
-            return None
-
-    @staticmethod
-    def add_cron_task(task_id: str, function: str, cron_param, description: str = "", args: list | None = None, hidden: str = "yes"):
-        try:
-            url = f"https://{cfg.agenda_task.host}:{cfg.agenda_task.port}/tasks"
-            payload = {
-                "id": task_id,
-                "function": function,
-                "trigger_type": "date",
-                "description": description,
-                "cron": cron_param,
-                "run_date": None,
-                "args": args if args else [],
-                "status": "active",
-                "state": "active",
-                "skip_next": [],
-                "hidden": hidden
-            }
-            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-            response = requests.post(url, json=payload, timeout=5, verify=False)
-            return response.json()
-        except Exception as e:
-            logger.error(f"Failed to add oneshot task {task_id}: {str(e)}")
-            return {"success": False, "message": str(e)}
-
-    @staticmethod
-    def add_oneshot_task(task_id: str, function: str, date_or_timestamp, description: str = "", args: list | None = None, hidden: str = "yes"):
-        try:
-            if isinstance(date_or_timestamp, (int, float)):
-                run_date_str = datetime.fromtimestamp(date_or_timestamp).isoformat()
-            else:
-                run_date_str = str(date_or_timestamp)
-            url = f"https://{cfg.agenda_task.host}:{cfg.agenda_task.port}/tasks"
-            payload = {
-                "id": task_id,
-                "function": function,
-                "trigger_type": "date",
-                "description": description,
-                "cron": None,
-                "run_date": run_date_str,
-                "args": args if args else [],
-                "status": "active",
-                "state": "active",
-                "skip_next": [],
-                "hidden": hidden
-            }
-            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-            response = requests.post(url, json=payload, timeout=5, verify=False)
-            return response.json()
-        except Exception as e:
-            logger.error(f"Failed to add oneshot task {task_id}: {str(e)}")
-            return {"success": False, "message": str(e)}
-
-    @staticmethod
-    def create_vocal(text):
-        base = cfg.sys.tts.rstrip("/")
-        try:
-            r = requests.post(
-                f"{base}/audio_query",
-                params={"text": text, "speaker": 3},
-                timeout=10,
-            )
-            r.raise_for_status()
-            q = r.json()
-
-            r = requests.post(
-                f"{base}/synthesis",
-                params={"speaker": 3},
-                json=q,
-                timeout=30,
-            )
-            r.raise_for_status()
-            wav = r.content
-        except requests.RequestException:
-            logger.exception("create_vocal failed")
-            raise
-
-        path = f"/tmp/vocal_{secrets.token_hex(8)}.wav"
-        with open(path, "wb") as f:
-            f.write(wav)
-        logger.info(f"Vocal written: {path} ({len(wav)} bytes)")
-        return path
-
-    @staticmethod
-    def play_announcement(file_path, location=None):
-        try:
-            payload = {
-                "file_path": file_path,
-                "location": location
-            }
-            response = requests.post(
-                f"http://{cfg.multiroom.host}:{cfg.multiroom.port}/announcement",
-                json=payload,
-                timeout=15
-            )
-            response.raise_for_status()
-            return response.json()
-        except requests.RequestException as e:
-            logger.error(f"play_announcement failed: {e}")
-            return {"status": "error", "message": str(e)}
+class LocalFilesFilter(logging.Filter):
     
-    @staticmethod
-    def play_text_announcement(text, lang="fren", location=None):
-        try:
-            payload = {
-                "text": text,
-                "lang": lang,
-            }
-            if location is not None:
-                payload["location"] = location
+    def __init__(self):
+        super().__init__()
+        self.local_files = set()
+        root_dir = Path(__file__).resolve().parent.parent
+        for path in root_dir.rglob('*.py'):
+            if '__pycache__' in path.parts:
+                continue
+            if any(part.startswith('.') for part in path.parts):
+                continue
+            self.local_files.add(path.name)
 
-            response = requests.post(
-                f"http://{cfg.multiroom.host}:{cfg.multiroom.port}/play_announcement",
-                json=payload,
-                timeout=15,
-            )
-            response.raise_for_status()
-            return response.json()
-        except requests.RequestException as e:
-            logger.error(f"play_text_announcement failed: {e}")
-            return {"status": "error", "message": str(e)}
+    def filter(self, record):
+        return record.filename in self.local_files
 
-    @staticmethod
-    def send_command_multiroom(command: str, username: str = "system", origin: str | None = None):
-        resp = requests.post(
-            f"http://{cfg.multiroom.host}:{cfg.multiroom.port}/command",
-            json={"username": username, "command": command, "origin": origin}
-        )
-        resp.raise_for_status()
-        logger.info(resp.json())
-        return resp.json()
+class Config:
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        if not self.path.exists():
+            raise FileNotFoundError(f"Config introuvable : {self.path}")
+        with open(self.path) as f:
+            self.data = yaml.safe_load(f) or {}
 
-    @staticmethod
-    def call_ask(request_str: str) -> str:
-        async def _call():
-            async with Client(f"http://{cfg.dllb_skills.host}:{cfg.dllb_skills.port}/sse") as client:
-                r = await client.call_tool("call_ask", {"request_str": request_str})
-                return r.content[0].text
-        return asyncio.run(_call())
+    def get(self, dotted, default=None):
+        cur = self.data
+        for part in dotted.split("."):
+            if not isinstance(cur, dict) or part not in cur:
+                return default
+            cur = cur[part]
+        return cur
 
-    @staticmethod
-    def call_mcp_tool(tool_name: str, **kwargs) -> str:
-        async def _call():
-            async with Client(f"http://{cfg.dllb_skills.host}:{cfg.dllb_skills.port}/sse") as client:
-                r = await client.call_tool(tool_name, kwargs)
-                return r.content[0].text
-        return asyncio.run(_call())
+FEATURES = {
+    'discord':     ['common.discord.host', 'common.discord.port', 'common.discord.channel'],
+    'multiroom':   ['common.multiroom.host', 'common.multiroom.port'],
+    'dynamic_mcp': ['common.dllb_skills.host', 'common.dllb_skills.port'],
+    'vocal':       ['common.multiroom.tts'],
+    'agenda':      ['common.agenda_task.host', 'common.agenda_task.port'],
+}
+
+_feature_status: dict[str, dict] = {}
 
 class CfgConfig(SimpleNamespace):
     """
@@ -303,6 +117,9 @@ class CfgConfig(SimpleNamespace):
         for key, value in vars(cfg.section).items():
             print(f'{key}: {value}')
 
+        # Back to plain dict (for JSON / serialization)
+        cfg.common.discord.to_dict()
+
     Features:
         - Recursive SimpleNamespace conversion for all nested dicts
         - Lists preserved as native Python lists (not converted)
@@ -311,10 +128,8 @@ class CfgConfig(SimpleNamespace):
         - Compatible with hasattr(), getattr(), vars()
 
     Note:
-        While flexible, consider standardizing on one access pattern 
-        (preferably attribute-style) for consistency in your codebase.
-        Lists are intentionally kept as lists for natural iteration and indexing.
-        WARNING: Read-only. Do not modify attributes after loading.
+        Prefer attribute-style access for consistency across the codebase.
+        WARNING: it should be Read-only. Avoid to modify attributes after loading.
         Do not use as a setter or treat as global mutable state.
     """
 
@@ -408,96 +223,218 @@ class CfgConfig(SimpleNamespace):
         serializable = make_serializable(self.to_dict())
         logger.info(json.dumps(serializable, indent=2, ensure_ascii=False))
 
-
-
 class ConfManager:
     """
-    Configuration loader with automatic detection of local or user directory.
+    Configuration loader with automatic mode detection.
 
-    Handles config file discovery, initialization, and loading with fallback:
-        1. Look for config_example.yaml in project root → template reference
-        2. Runtime config lives at ~/Documents/<project>/config.yaml
-        3. If config.yaml is missing, auto-copy from config_example.yaml
-        4. If config_example.yaml is also missing, create it with defaults in both:  
-            - project root (template)
-            - ~/Documents/<project>/ (runtime)
-    Attributes:
-        dir_name (str): Project name from parent directory
-        CONFIG_FILE (Path): Target config file path
+    Mode is decided from this file's location:
+        - inside a 'common/' dir  → common mode (submodule)
+        - otherwise               → standalone mode
+
+    Initialization pipeline:
+        1. create BASE_DIR / users/, bootstrap config files
+        2. merge configs (root + submodules/plugins) and copy agents + user configs
+        3. load CONFIG_FILE, build self.cfg (CfgConfig)
+        4. setup_logging() → console + BASE_DIR/debug.log
+        5. build self.example / self.user and compute FEATURES status (ON/OFF)
+
+    Merging never overwrites existing user values (see _merge_missing).
+    In standalone mode, cfg.common holds the project config.
+    In common mode, cfg holds the project config and cfg.common holds alisu_config.
 
     Usage:
-        from config import cfg # in your modules to access configuration values.
-        # WARNING: self.cfg should be used as read-only, do not modify attributes after loading
+        from common.conf_manager import cfg, Utils
+        Utils.feature_enabled('discord')
+
+        # WARNING: cfg should be read-only. Avoid to modify attributes after loading.
+        # Do not use it as a setter or as global mutable state.
     """
 
-    def __init__(self, standalone=True):
+    def __init__(self):
         if Path(__file__).resolve().parent.name == 'common':
+            self.standalone = False
             self.project_root = Path(__file__).resolve().parent.parent
         else:
+            self.standalone = True
             self.project_root = Path(__file__).resolve().parent
 
         self.dir_name = self.project_root.name
         self.BASE_DIR = Path.home() / 'Documents' / self.dir_name
         self.AGENTS_DIR = self.BASE_DIR / 'agents'
-        self.CONFIG_FILE = self.BASE_DIR / 'config.yaml'
+        self.COMMON_DIR = Path.home() / 'Documents' / 'alisu_config'
+        self.COMMON_CONFIG_FILE = self.COMMON_DIR / 'config.yaml'
+        self.CONFIG_FILE = self.COMMON_CONFIG_FILE if self.standalone else self.BASE_DIR / 'config.yaml'
         self.template_config = self.project_root / 'config_example.yaml'
+        self.common_template_config = self.project_root / 'common' / 'config_example.yaml'
         self.template_agents = self.project_root / 'agents'
 
         self.replacements = {}
         self._setup_files()
         self._update_configs_and_agents()
         yaml_data = self._load_yaml()
-        self.cfg = self.dict_to_namespace(yaml_data)
-        self._load_user_configs()
-        self.cfg.replacements = self.replacements
-        self.cfg.agents = self._load_agents()
+        self.cfg = CfgConfig()
+
+        if self.standalone:
+            self.cfg.common = self.dict_to_namespace(yaml_data)
+            self._load_user_configs()
+        else:
+            self.cfg = self.dict_to_namespace(yaml_data)
+            self._load_user_configs()
+            common_yaml = self._load_common_yaml()
+            self.cfg.common = self.dict_to_namespace(common_yaml)
+
+        self.cfg.NOT_CONFIGURED = {"status": "not_configured"}
         self.cfg.project_dir = self.project_root
         self.cfg.config_dir = self.BASE_DIR
-        self.cfg.lanip = Utils.get_local_ip()
+        self.setup_logging()
+        self.cfg.replacements = self.replacements
+        self.cfg.agents = self._load_agents()
+        self.cfg.lanip = get_local_ip()
         self.cfg.debug = False
 
-    def _merge_all_configs(self):
-        merged_config = {}
+        if self.standalone:
+            self.example = Config(self.template_config)
+            self.user    = Config(self.COMMON_CONFIG_FILE)
+            logger.info(f"ConfManager initialized in standalone mode for {self.dir_name}")
+        else:
+            self.example = Config(self.common_template_config)
+            self.user    = Config(self.COMMON_CONFIG_FILE)
+            logger.info(f"ConfManager initialized in common mode for {self.dir_name}")
+        self._compute_feature_status()
+        self.check_all()
 
-        if self.CONFIG_FILE.exists():
-            with open(self.CONFIG_FILE, 'r', encoding='utf-8') as f:
-                merged_config = yaml.safe_load(f) or {}
+    def check_all(self):
+        logger.info(f"── Features ──")
+        for name, info in _feature_status.items():
+            if info['enabled']:
+                logger.info(f"[config] ✅ ON  {name}")
+            else:
+                logger.info(f"[config] ❌ OFF {name}")
+                for msg in info['missing']:
+                    logger.info(f"           └─ {msg}")
+                for msg in info['defaults']:
+                    logger.info(f"           └─ {msg}")
+
+    def _compute_feature_status(self):
+        global _feature_status
+        _feature_status = {}
+        for name, keys in FEATURES.items():
+            missing, defaults = [], []
+            for k in keys:
+                yaml_key     = k[len('common.'):] if k.startswith('common.') else k
+                runtime_val  = deep_getattr(self.cfg, k, None)
+                template_val = self.example.get(yaml_key)
+                if runtime_val in (None, "", []):
+                    missing.append(f"{k} : vide")
+                elif template_val is not None and runtime_val == template_val:
+                    defaults.append(f"{k} : = défaut ({template_val!r})")
+            _feature_status[name] = {
+                'enabled':  not missing and not defaults,
+                'missing':  missing,
+                'defaults': defaults,
+            }
+    def setup_logging(self):
+        global _logging_configured
+        if _logging_configured:
+            return
+        _logging_configured = True
+
+        log_dir = self.cfg.config_dir
+        log_dir.mkdir(parents=True, exist_ok=True)
+        date_format = '%y%m%d:%H:%M:%S'
+        if getattr(self.cfg, 'verbose', False):
+            log_format = '[%(asctime)s][%(filename)s][%(funcName)s](%(levelname)s): %(message)s'
+        else:
+            log_format = '[%(asctime)s][%(funcName)s](%(levelname)s): %(message)s'
+
+        formatter = logging.Formatter(fmt=log_format, datefmt=date_format)
+        local_filter = LocalFilesFilter()
+        console_handler = logging.StreamHandler(sys.stdout)
+        console_handler.setFormatter(formatter)
+        console_handler.addFilter(local_filter)
+        file_handler = logging.FileHandler(log_dir / 'debug.log', mode='a', encoding='utf-8')
+        file_handler.setFormatter(formatter)
+        file_handler.addFilter(local_filter)
+        root_logger = logging.getLogger()
+        root_logger.setLevel(logging.DEBUG if getattr(self.cfg, 'debug', False) else logging.INFO)
+        root_logger.handlers = []
+        root_logger.addHandler(console_handler)
+        root_logger.addHandler(file_handler)
+        logging.getLogger('uvicorn').setLevel(logging.WARNING)
+
+    @staticmethod
+    def _merge_missing(existing, template):
+        """Recursively add absent template values without replacing user values."""
+        if not isinstance(existing, dict) or not isinstance(template, dict):
+            return existing
+        for key, value in template.items():
+            if key not in existing:
+                existing[key] = value
+            elif isinstance(existing[key], dict) and isinstance(value, dict):
+                ConfManager._merge_missing(existing[key], value)
+        return existing
+
+    @staticmethod
+    def _read_yaml(path):
+        with open(path, 'r', encoding='utf-8') as f:
+            data = yaml.safe_load(f) or {}
+        if not isinstance(data, dict):
+            logger.warning(f"Expected a YAML mapping in {path}; treating it as empty")
+            return {}
+        return data
+
+    @staticmethod
+    def _write_yaml(path, data):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        new_content = yaml.dump(data, default_flow_style=False, allow_unicode=True, sort_keys=False)
+        existing_content = ''
+        if path.exists():
+            with open(path, 'r', encoding='utf-8') as f:
+                existing_content = f.read()
+        if new_content.strip() != existing_content.strip():
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(new_content)
+
+    def _merge_all_configs(self):
+        merged_config = self._read_yaml(self.CONFIG_FILE) if self.CONFIG_FILE.exists() else {}
 
         if self.template_config.exists():
-            with open(self.template_config, 'r', encoding='utf-8') as f:
-                template_config = yaml.safe_load(f) or {}
-            for key, value in template_config.items():
-                if key not in merged_config:
-                    merged_config[key] = value
-
+            self._merge_missing(merged_config, self._read_yaml(self.template_config))
         for config_file in self.project_root.rglob('config_example.yaml'):
-            if config_file == self.template_config:
+            if config_file == self.template_config or config_file == self.common_template_config:
                 continue
-
             rel_path = config_file.relative_to(self.project_root)
             if 'template' in str(rel_path):
                 continue
-
             parts = list(rel_path.parts)
-            parent_name = parts[-2] if len(parts) >= 2 else "root"
+            parent_name = parts[-2] if len(parts) >= 2 else 'root'
+            plugin_config = self._read_yaml(config_file)
+            if parent_name not in merged_config or not isinstance(merged_config[parent_name], dict):
+                merged_config.setdefault(parent_name, {})
+                if not isinstance(merged_config[parent_name], dict):
+                    continue
+            self._merge_missing(merged_config[parent_name], plugin_config)
+        self._write_yaml(self.CONFIG_FILE, merged_config)
 
-            with open(config_file, 'r', encoding='utf-8') as f:
-                plugin_config = yaml.safe_load(f) or {}
+    def _merge_common_config(self):
+        template_path = self.common_template_config
+        if not template_path.exists():
+            template_path = self.template_config
 
-            if parent_name not in merged_config:
-                merged_config[parent_name] = {}
-            for key, value in plugin_config.items():
-                if key not in merged_config[parent_name]:
-                    merged_config[parent_name][key] = value
+        if not template_path.exists():
+            logger.warning(
+                "No template found for common config (checked %s and %s); skipping",
+                self.common_template_config, self.template_config,
+            )
+            return
+        common = self._read_yaml(self.COMMON_CONFIG_FILE) if self.COMMON_CONFIG_FILE.exists() else {}
+        self._merge_missing(common, self._read_yaml(template_path))
+        self._write_yaml(self.COMMON_CONFIG_FILE, common)
 
-        new_content = yaml.dump(merged_config, default_flow_style=False, allow_unicode=True, sort_keys=False)
-        if self.CONFIG_FILE.exists():
-            with open(self.CONFIG_FILE, 'r', encoding='utf-8') as f:
-                existing_content = f.read()
-            if new_content.strip() == existing_content.strip():
-                return
-        with open(self.CONFIG_FILE, 'w', encoding='utf-8') as f:
-            f.write(new_content)
+    def _load_common_yaml(self):
+        if not self.COMMON_CONFIG_FILE.exists():
+            return {}
+        return self._read_yaml(self.COMMON_CONFIG_FILE)
 
     def _copy_all_agents(self):
         self.AGENTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -558,6 +495,7 @@ class ConfManager:
 
     def _update_configs_and_agents(self):
         self._merge_all_configs()
+        self._merge_common_config()
         self._copy_all_agents()
         self._copy_user_configs()
 
@@ -669,57 +607,336 @@ class ConfManager:
             return [ConfManager.dict_to_namespace(item) if isinstance(item, dict) else item for item in data]
         return data
 
-
 _config_manager = ConfManager()
 cfg = _config_manager.cfg
 
-class LocalFilesFilter(logging.Filter):
+def feature(name, default=cfg.NOT_CONFIGURED):
+    """Skip a function safely unless its named configuration feature is ready."""
+    def decorator(func):
+        def _check(func_name):
+            ok, reason = Utils.feature_check(name)
+            if not ok:
+                logger.warning("Feature '%s' inactive — %s (skip %s)", name, reason, func_name)
+            return ok
+
+        if inspect.iscoroutinefunction(func):
+            @wraps(func)
+            async def async_wrapper(*args, **kwargs):
+                if not _check(func.__name__):
+                    return default
+                return await func(*args, **kwargs)
+            return async_wrapper
+
+        @wraps(func)
+        def wrapper(*args, **kwargs):
+            if not _check(func.__name__):
+                return default
+            return func(*args, **kwargs)
+        return wrapper
+    return decorator
+
+class Utils:
+    """
+    Collection of static helpers: feature gating, JSON parsing, and
+    network calls to the project's services (discord, multiroom, agenda, MCP).
+
+    All methods are static — call them as Utils.<method>(...), no instance needed.
+
+    Feature-gated methods are decorated with @feature("<name>") and are
+    skipped (returning a default, e.g. '' or cfg.NOT_CONFIGURED) when the
+    corresponding feature is disabled by ConfManager's feature status.
+
+    Feature helpers:
+        Utils.is_configured('common.discord.host')  -> bool
+        Utils.feature_enabled('discord')            -> bool
+        Utils.feature_check('discord')              -> (enabled, reason)
+        Utils.feature_report()                      -> {name: {...}}
+        Utils.log_features()                        -> report (logged)
+
+    Serialization helpers:
+        Utils.str_to_dict('{"a":1}')                -> dict | None
+        Utils.extract_llm_response(payload)         -> str | None
+        Utils.format_result({'a':1,'b':2})          -> 'a:1,b:2'
+
+    Network:
+        Utils.get_server_ip()                       -> local outbound IP
+
+    Gated service calls (see FEATURES for the required keys):
+        @feature('discord')      send_discord_notification(message, channel=None, files=None)
+        @feature('multiroom')    play_announcement(file_path, location=None)
+        @feature('multiroom')    play_text_announcement(text, lang='fren', location=None)
+        @feature('multiroom')    send_command_multiroom(command, username='system', origin=None)
+        @feature('vocal')        create_vocal(text) -> wav path ('' if disabled)
+        @feature('agenda')       add_cron_task(task_id, function, cron_param, description='', args=None, hidden='yes')
+        @feature('agenda')       add_oneshot_task(task_id, function, date_or_timestamp, description='', args=None, hidden='yes')
+        @feature('dynamic_mcp')  call_ask(request_str) -> str ('' if disabled)
+    """
+
+    @staticmethod
+    def is_configured(path):
+        """Return whether a dotted path exists and has a non-empty value."""
+        value = deep_getattr(cfg, path, None)
+        return value is not None and value != ''
+
+    @staticmethod
+    def feature_check(name):
+        """Return (enabled, reason). reason explains why it is disabled."""
+        if name not in FEATURES:
+            return False, f"feature '{name}' inconnue"
+        info = _feature_status.get(name)
+        if info is None:
+            return False, "statut non calculé (ConfManager pas encore initialisé)"
+        if info['enabled']:
+            return True, "actif"
+        parts = []
+        if info['missing']:
+            parts.append("vide: " + ", ".join(info['missing']))
+        if info['defaults']:
+            parts.append("valeur par défaut non modifiée: " + ", ".join(info['defaults']))
+        return False, "; ".join(parts) or "inactive"
+
+    @staticmethod
+    def feature_enabled(name):
+        return Utils.feature_check(name)[0]
+
+    @staticmethod
+    def feature_report():
+        return {name: {'enabled': Utils.feature_enabled(name),
+                       'paths': list(paths),
+                       'missing': [path for path in paths if not Utils.is_configured(path)]}
+                for name, paths in FEATURES.items()}
+
+    @staticmethod
+    def log_features():
+        report = Utils.feature_report()
+        for name, details in report.items():
+            logger.info("Feature %s: %s (missing: %s)", name,
+                        'enabled' if details['enabled'] else 'not configured',
+                        ', '.join(details['missing']) or 'none')
+        return report
+
+    @staticmethod
+    def format_result(result):
+        if isinstance(result, dict):
+            try:
+                formatted_items = []
+                for k, v in result.items():
+                    formatted_items.append(f"{k}:{v}")
+                return ",".join(formatted_items)
+            except Exception:
+                return str(result)
+        return str(result)
+
+    @staticmethod
+    def get_server_ip():
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect(("8.8.8.8", 80))
+            ip = s.getsockname()[0]
+        except Exception:
+            ip = "127.0.0.1"
+        finally:
+            s.close()
+        return ip
+
+    @staticmethod
+    @feature("discord")
+    def send_discord_notification(message, channel=None, files=None):
+        def post_request():
+            try:
+                if channel is not None:
+                    channel_name = channel
+                else:
+                    channel_name = cfg.common.discord.channel
+                payload = {
+                    "channel_name": channel_name,
+                    "msg": message,
+                    "attachments": files if files else []
+                }
+                logger.info(f"Sending Discord notification http://{cfg.common.discord.host}:{cfg.common.discord.port}/send")
+                requests.post(f"http://{cfg.common.discord.host}:{cfg.common.discord.port}/send",
+                              json=payload,
+                              timeout=5)
+            except Exception as e:
+                logger.error(f"Discord notification failed: {e}")
+        threading.Thread(target=post_request, daemon=False).start()
+
+    @staticmethod
+    def str_to_dict(json_str):
+        try:
+            return json.loads(json_str)
+        except json.JSONDecodeError as e:
+            logger.error(f"Err JSON parseing: {e}")
+            return None
+
+    @staticmethod
+    def extract_llm_response(json_data):
+        try:
+            if isinstance(json_data, dict):
+                return json_data.get('content')
+            if isinstance(json_data, (str, bytes, bytearray)):
+                data = json.loads(json_data)
+                if isinstance(data, dict):
+                    return data.get('content')
+                return str(data)
+            return None
+        except (json.JSONDecodeError, TypeError, KeyError) as e:
+            logger.error(f"Err JSON parsing: {e}")
+            return None
+
+    @staticmethod
+    @feature("agenda")
+    def add_cron_task(task_id: str, function: str, cron_param, description: str = "", args: list | None = None, hidden: str = "yes"):
+        try:
+            url = f"https://{cfg.common.agenda_task.host}:{cfg.common.agenda_task.port}/tasks"
+            payload = {
+                "id": task_id,
+                "function": function,
+                "trigger_type": "date",
+                "description": description,
+                "cron": cron_param,
+                "run_date": None,
+                "args": args if args else [],
+                "status": "active",
+                "state": "active",
+                "skip_next": [],
+                "hidden": hidden
+            }
+            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+            response = requests.post(url, json=payload, timeout=5, verify=False)
+            return response.json()
+        except Exception as e:
+            logger.error(f"Failed to add oneshot task {task_id}: {str(e)}")
+            return {"success": False, "message": str(e)}
+
+    @staticmethod
+    @feature("agenda")
+    def add_oneshot_task(task_id: str, function: str, date_or_timestamp, description: str = "", args: list | None = None, hidden: str = "yes"):
+        try:
+            if isinstance(date_or_timestamp, (int, float)):
+                run_date_str = datetime.fromtimestamp(date_or_timestamp).isoformat()
+            else:
+                run_date_str = str(date_or_timestamp)
+            url = f"https://{cfg.common.agenda_task.host}:{cfg.common.agenda_task.port}/tasks"
+            payload = {
+                "id": task_id,
+                "function": function,
+                "trigger_type": "date",
+                "description": description,
+                "cron": None,
+                "run_date": run_date_str,
+                "args": args if args else [],
+                "status": "active",
+                "state": "active",
+                "skip_next": [],
+                "hidden": hidden
+            }
+            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+            response = requests.post(url, json=payload, timeout=5, verify=False)
+            return response.json()
+        except Exception as e:
+            logger.error(f"Failed to add oneshot task {task_id}: {str(e)}")
+            return {"success": False, "message": str(e)}
+
+    @staticmethod
+    @feature("vocal", default='')
+    def create_vocal(text):
+        base = cfg.common.multiroom.tts.rstrip("/")
+        try:
+            r = requests.post(
+                f"{base}/audio_query",
+                params={"text": text, "speaker": 3},
+                timeout=10,
+            )
+            r.raise_for_status()
+            q = r.json()
+
+            r = requests.post(
+                f"{base}/synthesis",
+                params={"speaker": 3},
+                json=q,
+                timeout=30,
+            )
+            r.raise_for_status()
+            wav = r.content
+        except requests.RequestException:
+            logger.exception("create_vocal failed")
+            raise
+
+        path = f"/tmp/vocal_{secrets.token_hex(8)}.wav"
+        with open(path, "wb") as f:
+            f.write(wav)
+        logger.info(f"Vocal written: {path} ({len(wav)} bytes)")
+        return path
+
+    @staticmethod
+    @feature("multiroom")
+    def play_announcement(file_path, location=None):
+        try:
+            payload = {
+                "file_path": file_path,
+                "location": location
+            }
+            response = requests.post(
+                f"http://{cfg.common.multiroom.host}:{cfg.common.multiroom.port}/announcement",
+                json=payload,
+                timeout=15
+            )
+            response.raise_for_status()
+            return response.json()
+        except requests.RequestException as e:
+            logger.error(f"play_announcement failed: {e}")
+            return {"status": "error", "message": str(e)}
     
-    def __init__(self):
-        super().__init__()
-        self.local_files = set()
-        root_dir = Path(__file__).resolve().parent.parent
-        for path in root_dir.rglob('*.py'):
-            if '__pycache__' in path.parts:
-                continue
-            if any(part.startswith('.') for part in path.parts):
-                continue
-            self.local_files.add(path.name)
+    @staticmethod
+    @feature("multiroom")
+    def play_text_announcement(text, lang="fren", location=None):
+        try:
+            payload = {
+                "text": text,
+                "lang": lang,
+            }
+            if location is not None:
+                payload["location"] = location
 
-    def filter(self, record):
-        return record.filename in self.local_files
+            response = requests.post(
+                f"http://{cfg.common.multiroom.host}:{cfg.common.multiroom.port}/play_announcement",
+                json=payload,
+                timeout=15,
+            )
+            response.raise_for_status()
+            return response.json()
+        except requests.RequestException as e:
+            logger.error(f"play_text_announcement failed: {e}")
+            return {"status": "error", "message": str(e)}
 
+    @staticmethod
+    @feature("multiroom")
+    def send_command_multiroom(command: str, username: str = "system", origin: str | None = None):
+        resp = requests.post(
+            f"http://{cfg.common.multiroom.host}:{cfg.common.multiroom.port}/command",
+            json={"username": username, "command": command, "origin": origin}
+        )
+        resp.raise_for_status()
+        logger.info(resp.json())
+        return resp.json()
 
-def setup_logging():
-    log_dir = cfg.config_dir
-    log_dir.mkdir(parents=True, exist_ok=True)
-    date_format = '%y%m%d:%H:%M:%S'
-    if getattr(cfg, 'verbose', False):
-        log_format = '[%(asctime)s][%(filename)s][%(funcName)s](%(levelname)s): %(message)s'
-    else:
-        log_format = '[%(asctime)s][%(funcName)s](%(levelname)s): %(message)s'
-    formatter = logging.Formatter(fmt=log_format, datefmt=date_format)
-    local_filter = LocalFilesFilter()
-
-    console_handler = logging.StreamHandler(sys.stdout)
-    console_handler.setFormatter(formatter)
-    console_handler.addFilter(local_filter)
-
-    file_handler = logging.FileHandler(log_dir / 'debug.log', mode='a', encoding='utf-8')
-    file_handler.setFormatter(formatter)
-    file_handler.addFilter(local_filter)
-
-    root_logger = logging.getLogger()
-    if getattr(cfg, 'debug', False):
-        root_logger.setLevel(logging.DEBUG)
-    else:
-        root_logger.setLevel(logging.INFO)
-
-    root_logger.handlers = []
-    root_logger.addHandler(console_handler)
-    root_logger.addHandler(file_handler)
-    logging.getLogger('uvicorn').setLevel(logging.WARNING)
-
+    @staticmethod
+    @feature("dynamic_mcp", default='')
+    def call_ask(request_str: str) -> str:
+        client_class = Client
+        if client_class is None:
+            raise ImportError("fastmcp is required for Utils.call_ask")
+        async def _call():
+            async with client_class(f"http://{cfg.common.dllb_skills.host}:{cfg.common.dllb_skills.port}/sse") as client:
+                r = await client.call_tool("call_ask", {"request_str": request_str})
+                for item in r.content:
+                    text = getattr(item, "text", None)
+                    if isinstance(text, str):
+                        return text
+                logger.warning(f"call_ask returned no text content {r}")
+                return "call_ask returned no text content"
+        return asyncio.run(_call())
 
 def get_example_config():
     return {
@@ -745,6 +962,12 @@ def get_example_config():
 
 if __name__ == "__main__":
     cfg.display()
-    # Utils.call_ask("Eteindre la lumière dans la cuisine")
+    Utils.send_discord_notification("Test discord")
+    # Utils.add_cron_task("test_cron", "noop", "0 * * * *", description="cron test")
+    # Utils.add_oneshot_task("test_oneshot", "noop", 0, description="oneshot test")
     # path = Utils.create_vocal("test")
-    print(json.loads(Utils.call_mcp_tool("get_next_concert")))
+    # print(path)
+    # Utils.play_announcement(path)
+    # Utils.play_text_announcement("test multiroom")
+    # Utils.send_command_multiroom("Allume la lumière dans la cuisine")
+    # Utils.call_ask("Eteint la lumière dans la cuisine")

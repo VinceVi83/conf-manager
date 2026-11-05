@@ -1,0 +1,30 @@
+discord:
+  host: 10.0.0.23
+  port: '18000'
+  channel: channel-name
+llm:
+  lan_url:
+    local_url: http://127.0.0.1:11434
+  wan_url:
+    wan_url: null
+llm_gateway:
+  port: '8000'
+  server_ip: 10.0.0.16
+  server_mac: 00:00:00:00:00:00
+  wakeup_port: 19999
+  model:
+    small: model-small
+    creative: model-creative
+    mcp: model-creative
+  default_model: model-small
+multiroom:
+  host: 10.0.0.23
+  port: '38888'
+  tts: http://10.0.0.16:50021
+agenda_task:
+  host: 10.0.0.23
+  port: 19500
+dllb_skills:
+  host: 10.0.0.23
+  port: '23316'
+python_path: /path/to/dev-env/bin/python
