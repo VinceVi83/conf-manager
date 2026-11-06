@@ -6,9 +6,9 @@ from typing import Dict
 from ollama import Client, AsyncClient
 import requests
 try:
-    from common.conf_manager import cfg, setup_logging # type: ignore
+    from common.conf_manager import cfg # type: ignore
 except ImportError:
-    from conf_manager import cfg, setup_logging # type: ignore
+    from conf_manager import cfg # type: ignore
 import threading
 import logging
 
@@ -226,13 +226,13 @@ class OllamaService:
         if self.wan_available and self.client_wan:
             client = self.client_wan
             if not payload['model']:
-                target_model = getattr(cfg.llm, 'default_model_wan', payload['model'])
+                target_model = getattr(cfg.common.llm, 'default_model_wan', payload['model'])
                 config_obj.model = target_model
             network_type = "WAN"
         else:
             client = self.client_local
             if not payload['model']:
-                target_model = getattr(cfg.llm, 'default_model_lan', payload['model'])
+                target_model = getattr(cfg.common.llm, 'default_model_lan', payload['model'])
                 config_obj.model = target_model
             network_type = "LAN"
 
@@ -244,7 +244,7 @@ class OllamaService:
         except Exception as e:
             logger.error(f"{network_type} Failed: {e}")
             if client == self.client_wan:
-                target_model = getattr(cfg.llm, 'fallback_model_wan', payload['model'])
+                target_model = getattr(cfg.common.llm, 'fallback_model_wan', payload['model'])
                 config_obj.model = target_model
                 resp = client.chat(**config_obj.get_payload())
                 return _process_llm_result(resp)
@@ -302,7 +302,7 @@ class LLMGatewayClient:
     def _init_backup(self, async_llm=False):
         lan_url_cfg = getattr(cfg, "llm", None)
         if lan_url_cfg is not None:
-            base_url = getattr(cfg.llm, "local_url", "http://127.0.0.1:11434")
+            base_url = getattr(cfg.common.llm, "local_url", "http://127.0.0.1:11434")
             if async_llm:
                 self.llm_backup = OllamaServiceAsync(base_url)
             else:
@@ -498,25 +498,25 @@ class LLMGatewayClientAsync:
 def init_llm_service():
     try:
         llm = LLMGatewayClient(
-            cfg.llm_gateway.server_ip,
-            cfg.llm_gateway.port,
-            cfg.llm_gateway.server_mac,
-            cfg.llm_gateway.wakeup_port
+            cfg.common.llm_gateway.server_ip,
+            cfg.common.llm_gateway.port,
+            cfg.common.llm_gateway.server_mac,
+            cfg.common.llm_gateway.wakeup_port
         )
         llm_async = LLMGatewayClientAsync(
-            cfg.llm_gateway.server_ip,
-            cfg.llm_gateway.port,
-            cfg.llm_gateway.server_mac,
-            cfg.llm_gateway.wakeup_port
+            cfg.common.llm_gateway.server_ip,
+            cfg.common.llm_gateway.port,
+            cfg.common.llm_gateway.server_mac,
+            cfg.common.llm_gateway.wakeup_port
         )
-        base_url = f"http://{cfg.llm_gateway.server_ip}:{cfg.llm_gateway.port}"
+        base_url = f"http://{cfg.common.llm_gateway.server_ip}:{cfg.common.llm_gateway.port}"
         logger.info("LLMGateway connected successfully")
         return llm, llm_async, base_url
     except Exception as e:
         logger.info(f"LLMGateway not available: {e}")
         try:
-            base_url = getattr(cfg.llm.lan_url, 'local_url', "http://127.0.0.1:11434")
-            wan_url = getattr(cfg.llm.wan_url, 'wan_url', None)
+            base_url = getattr(cfg.common.llm.lan_url, 'local_url', "http://127.0.0.1:11434")
+            wan_url = getattr(cfg.common.llm.wan_url, 'wan_url', None)
             llm = OllamaService(base_url, wan_url)
             llm_async = OllamaServiceAsync(base_url)
             logger.info(f"Fallback Ollama connected on {base_url}")
@@ -554,7 +554,6 @@ async def test_llm_call_async():
     logger.info(result)
 
 if __name__ == "__main__":
-    setup_logging()
     try:
         r = requests.get(f"{base_url}/models")
         logger.info(f"Available models {base_url}: {r.json()}")

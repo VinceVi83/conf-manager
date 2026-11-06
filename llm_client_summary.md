@@ -159,7 +159,7 @@ The project must provide the following dependencies and configuration elements:
 - an Ollama server or a reachable LLMGateway;
 - for WOL: a valid MAC address, allowed network broadcast and an accessible TCP wake-up port.
 
-The expected configuration varies depending on the path used. The gateway uses notably `cfg.llm_gateway.server_ip`, `port`, `server_mac`, `wakeup_port` and `default_model`. The Ollama fallback looks for `cfg.llm.lan_url.local_url`, possibly `cfg.llm.wan_url.wan_url`, as well as model names such as `default_model_lan`, `default_model_wan` and `fallback_model_wan`.
+The expected configuration varies depending on the path used. The gateway uses notably `cfg.common.llm_gateway.server_ip`, `port`, `server_mac`, `wakeup_port` and `default_model`. The Ollama fallback looks for `cfg.llm.lan_url.local_url`, possibly `cfg.llm.wan_url.wan_url`, as well as model names such as `default_model_lan`, `default_model_wan` and `fallback_model_wan`.
 
 ### Synchronous call
 
