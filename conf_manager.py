@@ -938,6 +938,15 @@ class Utils:
                 return "call_ask returned no text content"
         return asyncio.run(_call())
 
+    @staticmethod
+    @feature("dynamic_mcp", default='')
+    def call_mcp_tool(tool_name: str, **kwargs) -> str:
+        async def _call():
+            async with Client(f"http://{cfg.common.dllb_skills.host}:{cfg.common.dllb_skills.port}/sse") as client:
+                r = await client.call_tool(tool_name, kwargs)
+                return r.content[0].text
+        return asyncio.run(_call())
+
 def get_example_config():
     return {
         'key1': 'value',
