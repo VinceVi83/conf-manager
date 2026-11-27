@@ -556,14 +556,24 @@ class ConfManager:
         with open(self.CONFIG_FILE, 'w', encoding='utf-8') as f:
             yaml.dump(default_config_dict, f, default_flow_style=False, allow_unicode=True)
 
+    def _is_placeholder(self, value):
+        return isinstance(value, str) and value.strip().startswith("<") and value.strip().endswith(">")
+
+    def _strip_placeholders(self, d):
+        for key, value in list(d.items()):
+            if isinstance(value, dict):
+                self._strip_placeholders(value)
+            if self._is_placeholder(value):
+                del d[key]
+
     def _load_yaml(self):
         with open(self.CONFIG_FILE, 'r', encoding='utf-8') as f:
             data = yaml.safe_load(f) or {}
+        self._strip_placeholders(data)
         self._extract_replacements(data)
         return data
 
     def _extract_replacements(self, data):
-        self.replacements = {}
         self._collect_replacements(data)
 
     def _collect_replacements(self, data):
@@ -912,10 +922,10 @@ class Utils:
 
     @staticmethod
     @feature("multiroom")
-    def send_command_multiroom(command: str, username: str = "system", origin: str | None = None):
+    def send_command_multiroom(command: str, username: str = "system", origin: str | None = None, reporting: bool = True):
         resp = requests.post(
             f"http://{cfg.common.multiroom.host}:{cfg.common.multiroom.port}/command",
-            json={"username": username, "command": command, "origin": origin}
+            json={"username": username, "command": command, "origin": origin, "reporting": reporting}
         )
         resp.raise_for_status()
         logger.info(resp.json())
