@@ -28,3 +28,7 @@ dllb_skills:
   host: 10.0.0.23
   port: '23316'
 python_path: /path/to/dev-env/bin/python
+code27:
+  ip: 10.0.0.45
+  bridge_ip: 10.0.0.23
+  bridge_port: 18001

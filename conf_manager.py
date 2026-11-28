@@ -1016,5 +1016,5 @@ if __name__ == "__main__":
     # Utils.play_text_announcement("test multiroom")
     # Utils.send_command_multiroom("Allume la lumière dans la cuisine")
     # Utils.call_ask("Eteint la lumière dans la cuisine")
-    # Utils.code27_chat("What time is it?", timeout=60, speech="none")
-    # Utils.code27_tts("Hello, this is a test", timeout=30)
+    Utils.code27_chat("What time is it?", timeout=60, speech="none")
+    Utils.code27_tts("Hello, this is a test", timeout=30)
