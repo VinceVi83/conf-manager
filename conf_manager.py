@@ -82,11 +82,12 @@ class Config:
         return cur
 
 FEATURES = {
-    'discord':     ['common.discord.host', 'common.discord.port', 'common.discord.channel'],
-    'multiroom':   ['common.multiroom.host', 'common.multiroom.port'],
-    'dynamic_mcp': ['common.dllb_skills.host', 'common.dllb_skills.port'],
-    'vocal':       ['common.multiroom.tts'],
-    'agenda':      ['common.agenda_task.host', 'common.agenda_task.port'],
+    'discord':       ['common.discord.host', 'common.discord.port', 'common.discord.channel'],
+    'multiroom':     ['common.multiroom.host', 'common.multiroom.port'],
+    'dynamic_mcp':   ['common.dllb_skills.host', 'common.dllb_skills.port'],
+    'vocal':         ['common.multiroom.tts'],
+    'agenda':        ['common.agenda_task.host', 'common.agenda_task.port'],
+    'code27_bridge': ['common.code27.ip', 'common.code27.bridge_ip', 'common.code27.bridge_port'],
 }
 
 _feature_status: dict[str, dict] = {}
@@ -957,6 +958,30 @@ class Utils:
                 return r.content[0].text
         return asyncio.run(_call())
 
+    @staticmethod
+    @feature("code27_bridge")
+    def code27_tts(text: str, timeout: int = 180):
+        resp = requests.post(
+            f"http://{cfg.common.code27.bridge_ip}:{cfg.common.code27.bridge_port}/speak",
+            json={"text": text, "timeout": timeout},
+            timeout=timeout + 10,
+        )
+        resp.raise_for_status()
+        logger.info(resp.json())
+        return resp.json()
+
+    @staticmethod
+    @feature("code27_bridge")
+    def code27_chat(text: str, timeout: int = 120, speech: str = "none"):
+        resp = requests.post(
+            f"http://{cfg.common.code27.bridge_ip}:{cfg.common.code27.bridge_port}/chat",
+            json={"text": text, "timeout": timeout, "speech": speech},
+            timeout=timeout + 10,
+        )
+        resp.raise_for_status()
+        logger.info(resp.json())
+        return resp.json()
+
 def get_example_config():
     return {
         'key1': 'value',
@@ -982,6 +1007,7 @@ def get_example_config():
 if __name__ == "__main__":
     cfg.display()
     Utils.send_discord_notification("Test discord")
+
     # Utils.add_cron_task("test_cron", "noop", "0 * * * *", description="cron test")
     # Utils.add_oneshot_task("test_oneshot", "noop", 0, description="oneshot test")
     # path = Utils.create_vocal("test")
@@ -990,3 +1016,5 @@ if __name__ == "__main__":
     # Utils.play_text_announcement("test multiroom")
     # Utils.send_command_multiroom("Allume la lumière dans la cuisine")
     # Utils.call_ask("Eteint la lumière dans la cuisine")
+    # Utils.code27_chat("What time is it?", timeout=60, speech="none")
+    # Utils.code27_tts("Hello, this is a test", timeout=30)
