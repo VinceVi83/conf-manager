@@ -959,10 +959,10 @@ class Utils:
         return asyncio.run(_call())
 
     @staticmethod
-    def _code27_post(endpoint: str, payload: dict, timeout: int):
+    def _code27_request(method: str, endpoint: str, payload: dict, timeout: int):
         url = f"http://{cfg.common.code27.bridge_ip}:{cfg.common.code27.bridge_port}/{endpoint}"
         try:
-            resp = requests.post(url, json=payload, timeout=timeout + 10)
+            resp = requests.request(method, url, json=payload, timeout=timeout + 10)
             if resp.status_code == 503:
                 logger.warning("code27 %s skipped: %s", endpoint, resp.json().get("detail"))
                 return None
@@ -971,6 +971,19 @@ class Utils:
             return resp.json()
         except requests.exceptions.RequestException as e:
             logger.warning("code27 %s skipped: %s", endpoint, e)
+
+    @staticmethod
+    def _code27_post(endpoint: str, payload: dict, timeout: int):
+        return Utils._code27_request("POST", endpoint, payload, timeout)
+
+    @staticmethod
+    def _code27_put(endpoint: str, payload: dict, timeout: int):
+        return Utils._code27_request("PUT", endpoint, payload, timeout)
+
+    @staticmethod
+    @feature("code27_bridge")
+    def code27_activate(on: bool, timeout: int = 30):
+        return Utils._code27_put("screen", {"on": on}, timeout)
 
     @staticmethod
     @feature("code27_bridge")
@@ -1018,3 +1031,5 @@ if __name__ == "__main__":
     # Utils.call_ask("Eteint la lumière dans la cuisine")
     # Utils.code27_chat("What time is it?", timeout=60, speech="none")
     # Utils.code27_tts("Hello, this is a test", timeout=30)
+    # Utils.code27_activate(False)
+    # Utils.code27_activate(True)
