@@ -12,6 +12,7 @@ import secrets
 import urllib3
 import asyncio
 import inspect
+import time
 from functools import wraps
 from fastmcp import Client
 from pathlib import Path
@@ -646,6 +647,30 @@ def feature(name, default=cfg.NOT_CONFIGURED):
         return wrapper
     return decorator
 
+def requires_screen(timeout_attr: int = 30, settle: float = 0.25, skip_at_night: bool = True):
+    def decorator(func):
+        @wraps(func)
+        def wrapper(*args, **kwargs):
+            if Utils.code27_is_available(timeout_attr):
+                return func(*args, **kwargs)
+
+            if skip_at_night and Utils.is_night_mode():
+                logger.info("NightMode: %s skipped", func.__name__)
+                return "NightMode"
+
+            Utils.code27_activate(True, timeout_attr)
+            time.sleep(settle)
+            if not Utils.code27_is_available(timeout_attr):
+                logger.warning("code27 unavailable after wake-up (skip %s)", func.__name__)
+                Utils.code27_activate(False, timeout_attr)
+                return "Unavailable"
+            try:
+                return func(*args, **kwargs)
+            finally:
+                Utils.code27_activate(False, timeout_attr)
+        return wrapper
+    return decorator
+
 class Utils:
     """
     Collection of static helpers: feature gating, JSON parsing, and
@@ -682,6 +707,9 @@ class Utils:
         @feature('agenda')       add_oneshot_task(task_id, function, date_or_timestamp, description='', args=None, hidden='yes')
         @feature('dynamic_mcp')  call_ask(request_str) -> str ('' if disabled)
     """
+
+    NIGHT_START = 22
+    NIGHT_END = 7
 
     @staticmethod
     def is_configured(path):
@@ -967,7 +995,7 @@ class Utils:
                 logger.warning("code27 %s skipped: %s", endpoint, resp.json().get("detail"))
                 return None
             resp.raise_for_status()
-            logger.info(resp.json())
+            logger.debug(resp.json())
             return resp.json()
         except requests.exceptions.RequestException as e:
             logger.warning("code27 %s skipped: %s", endpoint, e)
@@ -987,13 +1015,66 @@ class Utils:
 
     @staticmethod
     @feature("code27_bridge")
+    @requires_screen()
     def code27_tts(text: str, timeout: int = 180):
         return Utils._code27_post("speak", {"text": text, "timeout": timeout}, timeout)
 
     @staticmethod
     @feature("code27_bridge")
+    @requires_screen()
     def code27_chat(text: str, timeout: int = 120, speech: str = "none"):
         return Utils._code27_post("chat", {"text": text, "timeout": timeout, "speech": speech}, timeout)
+
+    @staticmethod
+    @feature("code27_bridge")
+    def code27_get_prompt_settings(timeout: int = 30):
+        return Utils._code27_request("GET", "prompt-settings", None, timeout)
+
+    @staticmethod
+    @feature("code27_bridge")
+    def code27_set_prompt_settings(settings: dict, timeout: int = 30):
+        return Utils._code27_put("prompt-settings", {"settings": settings}, timeout)
+
+    @staticmethod
+    @feature("code27_bridge")
+    def code27_get_capability_routes(timeout: int = 30):
+        return Utils._code27_request("GET", "capability-routes", None, timeout)
+
+    @staticmethod
+    @feature("code27_bridge")
+    def code27_get_system_prompt(timeout: int = 30):
+        return Utils._code27_request("GET", "system-prompt", None, timeout)
+
+    @staticmethod
+    @feature("code27_bridge")
+    def code27_set_system_prompt(system_prompt: str, timeout: int = 30):
+        return Utils._code27_put("system-prompt", {"system_prompt": system_prompt}, timeout)
+
+    @staticmethod
+    @feature("code27_bridge")
+    def code27_get_screen(timeout: int = 30):
+        return Utils._code27_request("GET", "screen", None, timeout)
+
+    @staticmethod
+    @feature("code27_bridge")
+    def code27_get_state(timeout: int = 30):
+        return Utils._code27_request("GET", "state", None, timeout)
+
+    @staticmethod
+    def is_night_mode(now: datetime | None = None) -> bool:
+        hour = (now or datetime.now()).hour
+        return hour >= Utils.NIGHT_START or hour < Utils.NIGHT_END
+
+    @staticmethod
+    @feature("code27_bridge", default=False)
+    def code27_is_available(timeout: int = 30) -> bool:
+        screen = Utils.code27_get_screen(timeout)
+        state = Utils.code27_get_state(timeout)
+        if not screen or not state:
+            return False
+        screen_on = screen.get("result", {}).get("on", False)
+        blocked = state.get("result", {}).get("conversation_blocked", True)
+        return screen_on and not blocked
 
 def get_example_config():
     return {
@@ -1029,7 +1110,19 @@ if __name__ == "__main__":
     # Utils.play_text_announcement("test multiroom")
     # Utils.send_command_multiroom("Allume la lumière dans la cuisine")
     # Utils.call_ask("Eteint la lumière dans la cuisine")
-    # Utils.code27_chat("What time is it?", timeout=60, speech="none")
-    # Utils.code27_tts("Hello, this is a test", timeout=30)
-    # Utils.code27_activate(False)
+    Utils.code27_activate(False)
+    Utils.code27_chat("What time is it?", timeout=60, speech="none")
+    time.sleep(5)
+    Utils.code27_tts("Hello, this is a test", timeout=30)
+    time.sleep(5)
+    Utils.code27_chat("Allume la lumière dans la cuisine", timeout=60, speech="none")
+    time.sleep(5)
+    Utils.code27_chat("Eteint la lumière dans la cuisine", timeout=60, speech="none")
     # Utils.code27_activate(True)
+
+    # print(Utils.code27_get_prompt_settings())
+    # print(Utils.code27_get_system_prompt())
+    # print(Utils.code27_set_system_prompt("Tu es un assistant concis."))
+    # print(Utils.code27_set_prompt_settings({"some_flag": True}))
+    # print(Utils.code27_get_screen())
+    # print(Utils.code27_get_state())
