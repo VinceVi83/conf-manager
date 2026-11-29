@@ -1087,6 +1087,18 @@ class Utils:
         blocked = state.get("result", {}).get("conversation_blocked", True)
         return screen_on and not blocked
 
+    @staticmethod
+    @feature("code27_bridge")
+    @requires_screen()
+    def code27_set_live_mode(timeout: int = 30):
+        return Utils._code27_put("mode/live", {}, timeout)
+
+    @staticmethod
+    @feature("code27_bridge")
+    @requires_screen()
+    def code27_listen(timeout: int = 30):
+        return Utils._code27_post("listen", {}, timeout)
+
 def get_example_config():
     return {
         'key1': 'value',
@@ -1110,7 +1122,7 @@ def get_example_config():
     }
 
 if __name__ == "__main__":
-    cfg.display()
+    # cfg.display()
     Utils.send_discord_notification("Test discord")
 
     # Utils.add_cron_task("test_cron", "noop", "0 * * * *", description="cron test")
@@ -1121,15 +1133,15 @@ if __name__ == "__main__":
     # Utils.play_text_announcement("test multiroom")
     # Utils.send_command_multiroom("Allume la lumière dans la cuisine")
     # Utils.call_ask("Eteint la lumière dans la cuisine")
-    Utils.code27_activate(False)
-    Utils.code27_chat("What time is it?", timeout=60, speech="none")
-    time.sleep(5)
-    Utils.code27_tts("Hello, this is a test", timeout=30)
-    time.sleep(5)
-    Utils.code27_chat("Allume la lumière dans la cuisine", timeout=60, speech="none")
-    time.sleep(5)
-    Utils.code27_chat("Eteint la lumière dans la cuisine", timeout=60, speech="none")
-    # Utils.code27_activate(True)
+    # Utils.code27_activate(False)
+    # Utils.code27_chat("What time is it?", timeout=60, speech="none")
+    # time.sleep(5)
+    # Utils.code27_tts("Hello, this is a test", timeout=30)
+    # time.sleep(5)
+    # Utils.code27_chat("Allume la lumière dans la cuisine", timeout=60, speech="none")
+    # time.sleep(5)
+    # Utils.code27_chat("Eteint la lumière dans la cuisine", timeout=60, speech="none")
+    Utils.code27_activate(True)
 
     # print(Utils.code27_get_prompt_settings())
     # print(Utils.code27_get_system_prompt())
@@ -1137,3 +1149,4 @@ if __name__ == "__main__":
     # print(Utils.code27_set_prompt_settings({"some_flag": True}))
     # print(Utils.code27_get_screen())
     # print(Utils.code27_get_state())
+    # Utils.code27_set_live_mode()
