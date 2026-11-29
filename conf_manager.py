@@ -1067,6 +1067,17 @@ class Utils:
 
     @staticmethod
     @feature("code27_bridge", default=False)
+    def ping_codie(timeout: float = 1.0, port: int = 8081) -> bool:
+        try:
+            ip = cfg.common.code27.ip
+            with socket.create_connection((ip, port), timeout=timeout):
+                return True
+        except Exception as e:
+            logger.warning("ping_codie failed: %s: %s", type(e).__name__, e)
+            return False
+
+    @staticmethod
+    @feature("code27_bridge", default=False)
     def code27_is_available(timeout: int = 30) -> bool:
         screen = Utils.code27_get_screen(timeout)
         state = Utils.code27_get_state(timeout)
