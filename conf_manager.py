@@ -89,6 +89,7 @@ FEATURES = {
     'vocal':         ['common.multiroom.tts'],
     'agenda':        ['common.agenda_task.host', 'common.agenda_task.port'],
     'code27_bridge': ['common.code27.ip', 'common.code27.bridge_ip', 'common.code27.bridge_port'],
+    'wol':           ['common.llm_gateway.server_mac', 'common.llm_gateway.wakeup_port', 'common.llm_gateway.server_ip', 'common.llm_gateway.port'],
 }
 
 _feature_status: dict[str, dict] = {}
@@ -961,6 +962,58 @@ class Utils:
         return resp.json()
 
     @staticmethod
+    @feature("wol", default=False)
+    def send_wol() -> bool:
+        gw = getattr(cfg.common, "llm_gateway", None)
+        if gw is None:
+            logger.error("send_wol: cfg.common.llm_gateway missing")
+            return False
+
+        mac = getattr(gw, "server_mac", None)
+        port = getattr(gw, "wakeup_port", None)
+        if not mac or not port:
+            logger.error("send_wol: server_mac/wakeup_port missing")
+            return False
+
+        try:
+            mac_hex = mac.replace(":", "").replace("-", "").replace(".", "")
+            if len(mac_hex) != 12:
+                raise ValueError(f"invalid MAC: {mac!r}")
+            packet = b"\xff" * 6 + bytes.fromhex(mac_hex) * 16
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+                s.sendto(packet, ("255.255.255.255", int(port)))
+            logger.info("WOL sent: %s", mac)
+            return True
+        except Exception as e:
+            logger.error("send_wol: %s", e, exc_info=True)
+            return False
+
+
+    @staticmethod
+    @feature("wol", default=False)
+    def shutdown_pc() -> bool:
+        gw = getattr(cfg.common, "llm_gateway", None)
+        if gw is None:
+            logger.error("shutdown_pc: cfg.common.llm_gateway missing")
+            return False
+
+        ip = getattr(gw, "server_ip", None)
+        port = getattr(gw, "port", None)
+        if not ip or not port:
+            logger.error("shutdown_pc: server_ip/port missing")
+            return False
+
+        try:
+            r = requests.post(f"http://{ip}:{port}/shutdown", timeout=5)
+            r.raise_for_status()
+            logger.info("shutdown_pc OK: %s:%s", ip, port)
+            return True
+        except requests.exceptions.RequestException as e:
+            logger.error("shutdown_pc: %s", e)
+            return False
+
+    @staticmethod
     @feature("dynamic_mcp", default='')
     def call_ask(request_str: str) -> str:
         client_class = Client
@@ -1098,6 +1151,19 @@ class Utils:
     @requires_screen()
     def code27_listen(timeout: int = 30):
         return Utils._code27_post("listen", {}, timeout)
+
+    @staticmethod
+    @feature("code27_bridge")
+    def code27_toggle(timeout: int = 30):
+        screen = Utils.code27_get_screen(timeout)
+        if not screen:
+            logger.warning("code27 toggle skipped: cannot read screen state")
+            return None
+        current = screen.get("result", {}).get("on")
+        if current is None:
+            logger.warning("code27 toggle skipped: missing 'on' in screen state")
+            return None
+        return Utils.code27_activate(not current, timeout)
 
 def get_example_config():
     return {
