@@ -1,3 +1,5 @@
+"""YAML configuration loader: merges example and user configs, builds cfg with attribute/dict access."""
+
 import sys
 import logging
 import yaml
@@ -51,6 +53,7 @@ def deep_getattr(obj, path, default=None):
     return current
 
 class LocalFilesFilter(logging.Filter):
+    """Logging filter: only records emitted from project-local .py files."""
     
     def __init__(self):
         super().__init__()
@@ -67,10 +70,12 @@ class LocalFilesFilter(logging.Filter):
         return record.filename in self.local_files
 
 class Config:
+    """Reads one YAML file; get() walks a dotted path."""
+
     def __init__(self, path: Path):
         self.path = Path(path)
         if not self.path.exists():
-            raise FileNotFoundError(f"Config introuvable : {self.path}")
+            raise FileNotFoundError(f"Config file not found: {self.path}")
         with open(self.path) as f:
             self.data = yaml.safe_load(f) or {}
 
@@ -95,46 +100,7 @@ FEATURES = {
 _feature_status: dict[str, dict] = {}
 
 class CfgConfig(SimpleNamespace):
-    """
-    Configuration container built on SimpleNamespace with dict-like access support.
-
-    Provides dual access patterns for configuration values:
-    - Attribute-style: cfg.section.key
-    - Dict-style: cfg.section['key']
-
-    All configuration data is recursively converted to SimpleNamespace,
-    enabling nested access like cfg.dico2.dico_dico.key1.
-    Lists are preserved as-is.
-
-    Usage:
-        cfg = CfgConfig()
-        cfg.load_from_file('config.yml')
-
-        # Attribute access
-        token = cfg.discord.token
-
-        # Dict access  
-        token = cfg.discord['token']
-
-        # Iteration
-        for key, value in vars(cfg.section).items():
-            print(f'{key}: {value}')
-
-        # Back to plain dict (for JSON / serialization)
-        cfg.common.discord.to_dict()
-
-    Features:
-        - Recursive SimpleNamespace conversion for all nested dicts
-        - Lists preserved as native Python lists (not converted)
-        - Dict elements inside lists are recursively converted to SimpleNamespace
-        - Dual attribute/dict access patterns
-        - Compatible with hasattr(), getattr(), vars()
-
-    Note:
-        Prefer attribute-style access for consistency across the codebase.
-        WARNING: it should be Read-only. Avoid to modify attributes after loading.
-        Do not use as a setter or treat as global mutable state.
-    """
+    """Configuration container with dual attribute/dict access over nested YAML, read-only after load."""
 
     def __repr__(self):
         return self._format_object(self)
@@ -227,31 +193,7 @@ class CfgConfig(SimpleNamespace):
         logger.info(json.dumps(serializable, indent=2, ensure_ascii=False))
 
 class ConfManager:
-    """
-    Configuration loader with automatic mode detection.
-
-    Mode is decided from this file's location:
-        - inside a 'common/' dir  → common mode (submodule)
-        - otherwise               → standalone mode
-
-    Initialization pipeline:
-        1. create BASE_DIR / users/, bootstrap config files
-        2. merge configs (root + submodules/plugins) and copy agents + user configs
-        3. load CONFIG_FILE, build self.cfg (CfgConfig)
-        4. setup_logging() → console + BASE_DIR/debug.log
-        5. build self.example / self.user and compute FEATURES status (ON/OFF)
-
-    Merging never overwrites existing user values (see _merge_missing).
-    In standalone mode, cfg.common holds the project config.
-    In common mode, cfg holds the project config and cfg.common holds alisu_config.
-
-    Usage:
-        from common.conf_manager import cfg, Utils
-        Utils.feature_enabled('discord')
-
-        # WARNING: cfg should be read-only. Avoid to modify attributes after loading.
-        # Do not use it as a setter or as global mutable state.
-    """
+    """Configuration loader with automatic mode detection: merges templates and user values, builds cfg and feature status."""
 
     def __init__(self):
         if Path(__file__).resolve().parent.name == 'common':
@@ -328,9 +270,9 @@ class ConfManager:
                 runtime_val  = deep_getattr(self.cfg, k, None)
                 template_val = self.example.get(yaml_key)
                 if runtime_val in (None, "", []):
-                    missing.append(f"{k} : vide")
+                    missing.append(f"{k} : empty")
                 elif template_val is not None and runtime_val == template_val:
-                    defaults.append(f"{k} : = défaut ({template_val!r})")
+                    defaults.append(f"{k} : = default ({template_val!r})")
             _feature_status[name] = {
                 'enabled':  not missing and not defaults,
                 'missing':  missing,
@@ -367,7 +309,6 @@ class ConfManager:
 
     @staticmethod
     def _merge_missing(existing, template):
-        """Recursively add absent template values without replacing user values."""
         if not isinstance(existing, dict) or not isinstance(template, dict):
             return existing
         for key, value in template.items():
@@ -624,7 +565,6 @@ _config_manager = ConfManager()
 cfg = _config_manager.cfg
 
 def feature(name, default=cfg.NOT_CONFIGURED):
-    """Skip a function safely unless its named configuration feature is ready."""
     def decorator(func):
         def _check(func_name):
             ok, reason = Utils.feature_check(name)
@@ -673,66 +613,30 @@ def requires_screen(timeout_attr: int = 30, settle: float = 0.25, skip_at_night:
     return decorator
 
 class Utils:
-    """
-    Collection of static helpers: feature gating, JSON parsing, and
-    network calls to the project's services (discord, multiroom, agenda, MCP).
-
-    All methods are static — call them as Utils.<method>(...), no instance needed.
-
-    Feature-gated methods are decorated with @feature("<name>") and are
-    skipped (returning a default, e.g. '' or cfg.NOT_CONFIGURED) when the
-    corresponding feature is disabled by ConfManager's feature status.
-
-    Feature helpers:
-        Utils.is_configured('common.discord.host')  -> bool
-        Utils.feature_enabled('discord')            -> bool
-        Utils.feature_check('discord')              -> (enabled, reason)
-        Utils.feature_report()                      -> {name: {...}}
-        Utils.log_features()                        -> report (logged)
-
-    Serialization helpers:
-        Utils.str_to_dict('{"a":1}')                -> dict | None
-        Utils.extract_llm_response(payload)         -> str | None
-        Utils.format_result({'a':1,'b':2})          -> 'a:1,b:2'
-
-    Network:
-        Utils.get_server_ip()                       -> local outbound IP
-
-    Gated service calls (see FEATURES for the required keys):
-        @feature('discord')      send_discord_notification(message, channel=None, files=None)
-        @feature('multiroom')    play_announcement(file_path, location=None)
-        @feature('multiroom')    play_text_announcement(text, lang='fren', location=None)
-        @feature('multiroom')    send_command_multiroom(command, username='system', origin=None)
-        @feature('vocal')        create_vocal(text) -> wav path ('' if disabled)
-        @feature('agenda')       add_cron_task(task_id, function, cron_param, description='', args=None, hidden='yes')
-        @feature('agenda')       add_oneshot_task(task_id, function, date_or_timestamp, description='', args=None, hidden='yes')
-        @feature('dynamic_mcp')  call_ask(request_str) -> str ('' if disabled)
-    """
+    """Static helpers: feature gating, JSON parsing and network calls to the project services."""
 
     NIGHT_START = 22
     NIGHT_END = 7
 
     @staticmethod
     def is_configured(path):
-        """Return whether a dotted path exists and has a non-empty value."""
         value = deep_getattr(cfg, path, None)
         return value is not None and value != ''
 
     @staticmethod
     def feature_check(name):
-        """Return (enabled, reason). reason explains why it is disabled."""
         if name not in FEATURES:
-            return False, f"feature '{name}' inconnue"
+            return False, f"unknown feature '{name}'"
         info = _feature_status.get(name)
         if info is None:
-            return False, "statut non calculé (ConfManager pas encore initialisé)"
+            return False, "status not computed (ConfManager not initialized yet)"
         if info['enabled']:
-            return True, "actif"
+            return True, "active"
         parts = []
         if info['missing']:
-            parts.append("vide: " + ", ".join(info['missing']))
+            parts.append("empty: " + ", ".join(info['missing']))
         if info['defaults']:
-            parts.append("valeur par défaut non modifiée: " + ", ".join(info['defaults']))
+            parts.append("default value not modified: " + ", ".join(info['defaults']))
         return False, "; ".join(parts) or "inactive"
 
     @staticmethod
@@ -1015,20 +919,22 @@ class Utils:
 
     @staticmethod
     @feature("dynamic_mcp", default='')
-    def call_ask(request_str: str) -> str:
-        client_class = Client
-        if client_class is None:
+    async def call_ask_async(request_str: str) -> str:
+        if Client is None:
             raise ImportError("fastmcp is required for Utils.call_ask")
-        async def _call():
-            async with client_class(f"http://{cfg.common.dllb_skills.host}:{cfg.common.dllb_skills.port}/sse") as client:
-                r = await client.call_tool("call_ask", {"request_str": request_str})
-                for item in r.content:
-                    text = getattr(item, "text", None)
-                    if isinstance(text, str):
-                        return text
-                logger.warning(f"call_ask returned no text content {r}")
-                return "call_ask returned no text content"
-        return asyncio.run(_call())
+        url = f"http://{cfg.common.dllb_skills.host}:{cfg.common.dllb_skills.port}/sse"
+        async with Client(url) as client:
+            r = await client.call_tool("call_ask", {"request_str": request_str})
+            for item in r.content:
+                text = getattr(item, "text", None)
+                if isinstance(text, str):
+                    return text
+            logger.warning("call_ask returned no text content %s", r)
+            return "call_ask returned no text content"
+
+    @staticmethod
+    def call_ask(request_str: str) -> str:
+        return asyncio.run(Utils.call_ask_async(request_str))
 
     @staticmethod
     @feature("dynamic_mcp", default='')

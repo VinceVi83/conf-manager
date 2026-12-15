@@ -1,4 +1,6 @@
-from types import SimpleNamespace  
+"""Smoke test for ConfManager attribute access and Utils.deep_getattr."""
+
+from types import SimpleNamespace
 from pathlib import Path
 
 project_root = Path(__file__).parent.parent
@@ -30,7 +32,7 @@ def test_conf_manager():
         print('dico2.key1 exist')
 
     if cfg.dico.key1 is None:
-        print('dico.key1 est None')
+        print('dico.key1 is None')
 
     for key, value in vars(cfg.dico).items():
         print(f'{key}: {value}')

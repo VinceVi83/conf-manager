@@ -8,7 +8,8 @@ llm:
   wan_url:
     wan_url: null
 llm_gateway:
-  port: '8000'
+  port: '58000'
+  stt_port: '58001'
   server_ip: 10.0.0.16
   server_mac: 00:00:00:00:00:00
   wakeup_port: 19999
