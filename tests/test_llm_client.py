@@ -58,6 +58,16 @@ def test_explicit_model_wins_over_mode_default(gw):
     assert gw.captured["payload"]["model"] == "explicit/model"
 
 
+def test_explicit_bare_model_resolved_via_index(gw):
+    llm.call("s", "u", model="qwen2.5:3b")
+    assert gw.captured["payload"]["model"] == "ollama/qwen2.5:3b"
+
+
+def test_unknown_bare_model_sent_as_is(gw):
+    llm.call("s", "u", model="ghost:9b")
+    assert gw.captured["payload"]["model"] == "ghost:9b"
+
+
 def test_mode_model_absent_from_gateway_falls_back_to_cfg(gw):
     llm.call("s", "u", mode="creative")  # qwen3.8:27b not in CFG_GATEWAY_MODELS
     assert gw.captured["payload"]["model"] == llm.fallback_model

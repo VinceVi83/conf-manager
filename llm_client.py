@@ -195,10 +195,12 @@ class LLMGatewayClient:
     def call(self, system_prompt, user_prompt, model=None, options=None, mode="instruct", timeout=120):
         """Chat completion.
 
-        Model resolution: explicit ``model`` wins; otherwise the mode default model
-        from get_llm_config(mode) is used when the gateway exposes it (bare names
-        like 'qwen2.5:3b' are matched against engine-prefixed route ids such as
-        'ollama/qwen2.5:3b' via a cached index); otherwise cfg fallback_model.
+        Model resolution goes through the cached gateway model index (dynamic
+        dictionary from /v1/models mapping bare names to engine-prefixed route
+        ids): an explicit ``model`` wins — bare names like 'qwen2.5:3b' resolve
+        to 'ollama/qwen2.5:3b' when the gateway exposes them, unknown names are
+        sent as-is; otherwise the mode default model from get_llm_config(mode)
+        is resolved, falling back to cfg fallback_model.
 
         Options: caller-provided options are sent as-is (no filtering, no
         translation); when None, the mode default options are sent as-is.
@@ -207,7 +209,9 @@ class LLMGatewayClient:
         {"content": ..., "error": ...} on failure.
         """
         default_model, default_options = get_llm_config(mode)
-        if not model:
+        if model:
+            model = self._model_index().get(model, model)
+        else:
             model = self._model_index().get(default_model, self.fallback_model)
         return self._run(self._chat, system_prompt, user_prompt, model, options or default_options, timeout)
 
