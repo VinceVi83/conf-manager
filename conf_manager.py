@@ -866,6 +866,25 @@ class Utils:
         return resp.json()
 
     @staticmethod
+    @feature("multiroom")
+    def setMultiroomVolume(volume: int, location: str | None = None):
+        try:
+            payload = {
+                "volume": volume,
+                "location": location
+            }
+            response = requests.post(
+                f"http://{cfg.common.multiroom.host}:{cfg.common.multiroom.port}/setVolume",
+                json=payload,
+                timeout=15
+            )
+            response.raise_for_status()
+            return response.json()
+        except requests.RequestException as e:
+            logger.error(f"setMultiroomVolume failed: {e}")
+            return {"status": "error", "message": str(e)}
+
+    @staticmethod
     @feature("wol", default=False)
     def send_wol() -> bool:
         gw = getattr(cfg.common, "llm_gateway", None)
