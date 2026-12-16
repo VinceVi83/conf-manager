@@ -10,6 +10,7 @@ from collections.abc import Iterable
 from typing import Any, Dict
 
 import requests
+import urllib3
 try:
     from common.conf_manager import cfg  # type: ignore
 except ImportError:
@@ -227,7 +228,14 @@ class LLMGatewayClient:
 
     def _download(self, audio_source):
         if audio_source.startswith(("http://", "https://")):
-            response = requests.get(audio_source, timeout=60)
+            try:
+                response = requests.get(audio_source, timeout=60)
+            except requests.exceptions.SSLError:
+                # Local gateways serve a self-signed cert (cert.pem/key.pem):
+                # retry without verification, same convention as conf_manager.
+                urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+                logger.warning(f"TLS verification failed for {audio_source}, retrying without cert verification")
+                response = requests.get(audio_source, timeout=60, verify=False)
             response.raise_for_status()
             return response.content
         with open(audio_source, "rb") as file:
