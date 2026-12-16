@@ -1,9 +1,12 @@
 """Client for the LLM gateway (chat + speech-to-text) with Wake-on-LAN support."""
 
 import asyncio
+import json
 import logging
+import re
 import socket
 import time
+from collections.abc import Iterable
 from typing import Any, Dict
 
 import requests
@@ -73,6 +76,58 @@ def get_llm_config(mode: str = 'instruct'):
     }
     cfg = configs.get(mode, configs['instruct'])
     return cfg['model'], cfg['options']
+
+
+# Markdown decorations LLMs wrap around bare tokens (backticks, quotes, bold...).
+_TOOL_DECORATION_CHARS = "`\"'*~ \t\r\n"
+
+
+def clean_tool_name(raw: str, known_tools: Iterable[str] | None = None) -> str:
+    """Bare tool-name token from an LLM answer.
+
+    Without known_tools, strips markdown decorations from the answer. With
+    known_tools, the first identifier in the text matching a known name
+    (case-insensitive fallback) wins, so prose around the name is tolerated.
+    """
+    if not raw:
+        return ""
+    text = raw.strip()
+    if known_tools:
+        known = set(known_tools)
+        lowered = {name.lower(): name for name in known}
+        for token in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text):
+            if token in known:
+                return token
+            match = lowered.get(token.lower())
+            if match:
+                return match
+    return text.strip(_TOOL_DECORATION_CHARS)
+
+
+def extract_json(raw: str) -> dict | list | None:
+    """Parse JSON out of an LLM answer.
+
+    Tolerates ```json fences and surrounding prose: tries the whole text
+    first, then the first {...} block. Returns the parsed object, or None
+    when nothing parseable is found.
+    """
+    if not raw:
+        return None
+    text = raw.strip()
+    fence = re.search(r"```(?:json)?\s*(.*?)```", text, re.DOTALL)
+    if fence:
+        text = fence.group(1).strip()
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+    match = re.search(r"\{.*\}", text, re.DOTALL)
+    if match:
+        try:
+            return json.loads(match.group(0))
+        except json.JSONDecodeError:
+            pass
+    return None
 
 
 class LLMGatewayClient:

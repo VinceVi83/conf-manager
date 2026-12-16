@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import pytest
 import requests
 
-from common.llm_client import get_llm_config, llm, pick_model
+from common.llm_client import extract_json, get_llm_config, llm, pick_model
 
 CFG_GATEWAY_MODELS = ["ollama/qwen2.5:3b", "basalt/some-model"]
 # Shared audio fixture living inside the submodule (common/sample.wav).
@@ -93,6 +93,18 @@ def test_get_llm_config_mode_defaults():
         "frequency_penalty": 0.0,
     }
     assert get_llm_config("unknown-mode") == get_llm_config("instruct")
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ('{"tool": "x"}', {"tool": "x"}),
+    ('```json\n{"tool": "x"}\n```', {"tool": "x"}),
+    ('```\n{"tool": "x"}\n```', {"tool": "x"}),
+    ('Sure, here is the decision:\n{"tool": "x", "args": {"n": 3}}\nHope that helps!', {"tool": "x", "args": {"n": 3}}),
+    ("not json at all", None),
+    ("", None),
+])
+def test_extract_json_tolerates_fences_and_prose(raw, expected):
+    assert extract_json(raw) == expected
 
 
 def test_error_contract_has_content_and_error(gw, monkeypatch):
