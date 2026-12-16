@@ -63,7 +63,7 @@ def get_llm_config(mode: str = 'instruct'):
             }
         },
         'creative': {
-            'model': 'qwen3.8:27b',
+            'model': 'Qwen4-35B-A3B',
             'options': {
                 'num_predict': 4096,
                 'temperature': 0.1,

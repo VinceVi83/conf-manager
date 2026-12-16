@@ -69,7 +69,7 @@ def test_unknown_bare_model_sent_as_is(gw):
 
 
 def test_mode_model_absent_from_gateway_falls_back_to_cfg(gw):
-    llm.call("s", "u", mode="creative")  # qwen3.8:27b not in CFG_GATEWAY_MODELS
+    llm.call("s", "u", mode="creative")  # Qwen4-35B-A3B not in CFG_GATEWAY_MODELS
     assert gw.captured["payload"]["model"] == llm.fallback_model
 
 
