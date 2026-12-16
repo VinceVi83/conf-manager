@@ -14,6 +14,8 @@ import requests
 from common.llm_client import get_llm_config, llm, pick_model
 
 CFG_GATEWAY_MODELS = ["ollama/qwen2.5:3b", "basalt/some-model"]
+# Shared audio fixture living inside the submodule (common/sample.wav).
+CFG_SAMPLE_PATH = str(Path(__file__).resolve().parents[1] / "sample.wav")
 
 BAR_OPTIONS = {"title": "client"}
 
@@ -146,7 +148,7 @@ def test_chat_short_answer_is_deterministic(model):
 
 
 def test_transcription_matches_known_sample(model):
-    result = llm.transcribe("tests/sample.wav")
+    result = llm.transcribe(CFG_SAMPLE_PATH)
     assert "content" in result, result
     content = result["content"].lower()
     assert "bonjour" in content
@@ -160,7 +162,7 @@ def test_unknown_model_returns_wrapped_404(model):
 
 
 def test_missing_audio_file_returns_wrapped_error(model):
-    result = llm.transcribe("tests/absent.wav")
+    result = llm.transcribe(str(Path(CFG_SAMPLE_PATH).with_name("absent.wav")))
     assert "error" in result, result
     assert "absent.wav" in result["error"]
 
@@ -172,9 +174,9 @@ def test_async_list_matches_sync(model):
 def test_low_level_smoke_checks(model):
     assert llm._tcp_check(llm.llm_port)
     assert llm._tcp_check(llm.stt_port)
-    assert llm._download("tests/sample.wav")
+    assert llm._download(CFG_SAMPLE_PATH)
     assert llm._chat("You are helpful.", "Say hello in one word.", model, None, 60)
-    assert llm._transcribe(llm._download("tests/sample.wav"), "audio.ogg", "fr", 300)
+    assert llm._transcribe(llm._download(CFG_SAMPLE_PATH), "audio.ogg", "fr", 300)
 
 
 def test_high_level_smoke_checks(model):
@@ -183,9 +185,9 @@ def test_high_level_smoke_checks(model):
     assert result["content"]
     result = llm.call("You are helpful.", "Say hello in one word.", model=model)
     assert "content" in result, result
-    result = llm.transcribe("tests/sample.wav")
+    result = llm.transcribe(CFG_SAMPLE_PATH)
     assert "content" in result, result
-    result = llm.transcribe_and_call("tests/sample.wav", "Summarize in one sentence.", model=model)
+    result = llm.transcribe_and_call(CFG_SAMPLE_PATH, "Summarize in one sentence.", model=model)
     assert "content" in result, result
 
 
@@ -193,8 +195,8 @@ def test_async_smoke_checks(model):
     async def run():
         assert "content" in await llm.alist()
         assert "content" in await llm.acall("You are helpful.", "Say hello in one word.", model=model)
-        assert "content" in await llm.atranscribe("tests/sample.wav")
-        assert "content" in await llm.atranscribe_and_call("tests/sample.wav", "Summarize in one sentence.", model=model)
+        assert "content" in await llm.atranscribe(CFG_SAMPLE_PATH)
+        assert "content" in await llm.atranscribe_and_call(CFG_SAMPLE_PATH, "Summarize in one sentence.", model=model)
 
     asyncio.run(run())
 

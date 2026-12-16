@@ -55,7 +55,7 @@ Guidelines for the agents (and humans) working on this code — in this repo and
 
 | Rule | Detail |
 |---|---|
-| Layout | `<project>/tests/`: pytest `test_*.py` + `__init__.py` + thin `conftest.py` + standalone scripts (`selftest.py`) + shared fixtures (`sample.wav`). |
+| Layout | `<project>/tests/`: pytest `test_*.py` + `__init__.py` + thin `conftest.py` + standalone scripts (`selftest.py`); shared audio fixture: `common/sample.wav`. |
 | conftest | Two lines: `globals().update(conftest_hooks(bar_env="FAKELLM_BAR"))` (submodule conftests insert the root path first). |
 | Services running | Tests exercise the real running services; stub the network (`monkeypatch`) only when it is not useful for the case. |
 | Fail, never skip | When the target is missing the test fails with the reason — activate the service, then re-run; `pytest.skip` is banned. Ports/targets from `cfg`; run from the repo root. |
@@ -83,4 +83,4 @@ Guidelines for the agents (and humans) working on this code — in this repo and
 
 - `common/` is a submodule: keep it project-agnostic — relative discovery (`parents[2]`), never hardcoded or project-specific paths.
 - Deployment-specific files are never committed: `router.yaml`, `filters/`, runtime YAML under `~/Documents/`.
-- Placeholders (`#PROJECT_PATH#`, `#LOG_PATH#`, `#PYTHON_PATH#`, `#USER#`) are filled by `configure_paths.py`; systemd units keep theirs.
+- Placeholders (`#PROJECT_PATH#`, `#LOG_PATH#`, `#PYTHON_PATH#`, `#USER#`) are kept in repo files; `linux/install.sh` fills them only in the rendered copies installed under `/etc/systemd/system/`.
