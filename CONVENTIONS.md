@@ -82,6 +82,6 @@ Guidelines for the agents (and humans) working on this code — in this repo and
 ## Git and portability
 
 - `common/` is a submodule: keep it project-agnostic — relative discovery (`parents[2]`), never hardcoded or project-specific paths.
-- **Never `git push` without explicit user authorization** — local commits are fine, pushing is always the user's call.
+- **Never `git commit` or `git push` without explicit user authorization** — edits stay uncommitted in the working tree; committing and pushing are always the user's call.
 - Deployment-specific files are never committed: `router.yaml`, `filters/`, runtime YAML under `~/Documents/`.
 - Placeholders (`#PROJECT_PATH#`, `#LOG_PATH#`, `#PYTHON_PATH#`, `#USER#`) are kept in repo files; `linux/install.sh` fills them only in the rendered copies installed under `/etc/systemd/system/`.
