@@ -152,10 +152,12 @@ class LLMGatewayClient:
         self.stt_base_url = f"http://{self.server_ip}:{self.stt_port}"
         self.server_mac = cfg.common.llm_gateway.server_mac
         self.wakeup_port = int(cfg.common.llm_gateway.wakeup_port)
+        self.activity_port = int(getattr(cfg.common.llm_gateway, "activity_port", None) or 58002)
         self.timeout = timeout
         self.fallback = fallback
         self.fallback_model = fallback_model or cfg.common.llm_gateway.default_model
         self._models_index = None
+        self._wol_sent = False
         self._initialized = True
 
     def _tcp_check(self, port):
@@ -170,6 +172,13 @@ class LLMGatewayClient:
             s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
             s.sendto(packet, ("255.255.255.255", self.wakeup_port))
 
+    def _ack_wol(self):
+        try:
+            requests.post(f"http://{self.server_ip}:{self.activity_port}/wol-ack", timeout=5)
+            logger.info("wol-ack sent, inactivity monitor re-armed")
+        except requests.RequestException as exc:
+            logger.warning(f"wol-ack failed after wake: {exc}")
+
     def _wait_for_wakeup(self, timeout=60):
         deadline = time.time() + timeout
         while time.time() < deadline:
@@ -180,9 +189,16 @@ class LLMGatewayClient:
 
     def _ensure_online(self):
         if self._tcp_check(self.llm_port) and self._tcp_check(self.stt_port):
+            self._wol_sent = False
             return True
-        self._send_wol()
-        return self._wait_for_wakeup()
+        if not self._wol_sent:
+            self._send_wol()
+            self._wol_sent = True
+        if not self._wait_for_wakeup():
+            return False
+        self._wol_sent = False
+        self._ack_wol()
+        return True
 
     def _model_index(self):
         if self._models_index is None:
