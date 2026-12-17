@@ -292,7 +292,17 @@ class LLMGatewayClient:
             model = self._model_index().get(model, model)
         else:
             model = self._model_index().get(default_model, self.fallback_model)
-        return self._run(self._chat, system_prompt, user_prompt, model, options or default_options, timeout)
+        result = self._run(self._chat, system_prompt, user_prompt, model, options or default_options, timeout)
+        if "error" in result and "404" in str(result["error"]):
+            # The gateway rejected the model route: the cached index is likely
+            # stale (engine-prefixed route id appeared after the last /v1/models
+            # call). Refresh the index and retry once with the resolved route.
+            logger.warning(f"Model '{model}' unknown to gateway (404), refreshing model index and retrying")
+            self._models_index = None
+            resolved = self._model_index().get(model, model)
+            if resolved != model:
+                result = self._run(self._chat, system_prompt, user_prompt, resolved, options or default_options, timeout)
+        return result
 
     def transcribe(self, audio_url, language="fr", timeout=300):
         return self._run(lambda: self._transcribe(self._download(audio_url), "audio.ogg", language, timeout))
