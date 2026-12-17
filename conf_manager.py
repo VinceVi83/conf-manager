@@ -922,15 +922,15 @@ class Utils:
             return False
 
         ip = getattr(gw, "server_ip", None)
-        port = getattr(gw, "port", None)
+        port = getattr(gw, "activity_port", None)
         if not ip or not port:
-            logger.error("shutdown_pc: server_ip/port missing")
+            logger.error("shutdown_pc: server_ip/activity_port missing")
             return False
 
         try:
-            r = requests.post(f"http://{ip}:{port}/shutdown", timeout=5)
+            r = requests.post(f"http://{ip}:{port}/wol-ack", timeout=5)
             r.raise_for_status()
-            logger.info("shutdown_pc OK: %s:%s", ip, port)
+            logger.info("shutdown_pc OK: /wol-ack sent to %s:%s (suspend on inactivity)", ip, port)
             return True
         except requests.exceptions.RequestException as e:
             logger.error("shutdown_pc: %s", e)
