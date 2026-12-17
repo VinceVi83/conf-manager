@@ -14,7 +14,7 @@ Guidelines for the agents (and humans) working on this code — in this repo and
 | Stdlib-first | Prefer stdlib solutions; dependencies only when needed (the testlib bar is stdlib-only). Python 3.10+ for the project, 3.8+ for testlib. |
 | Runnable from anywhere | Scripts and tests insert the project root first: `_ROOT = Path(__file__).resolve().parents[N]` + `sys.path.insert`. |
 | Logging | Module-level `logger = logging.getLogger(__name__)`; `conf_manager.setup_logging()` configures the root logger once (console + `debug.log`). Named loggers for dedicated outputs (`"realtime"`, `"router_filter.requests"`). |
-| Comments | Explain *why*, not *what*; one line above a constant or function when it helps. |
+| Comments | Explain *why*, not *what*: one line max, above the constant or function, only when the code does not tell the story. No narrative blocks — context lives in the docs (README/INSTALL), not in comments. |
 
 ## Configuration (`cfg`)
 
