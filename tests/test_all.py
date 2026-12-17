@@ -38,7 +38,7 @@ def _say(line: str) -> None:
 
 
 def _child_env() -> dict:
-    return {**os.environ, "PYTHONUNBUFFERED": "1", "FAKELLM_BAR": "0"}
+    return {**os.environ, "PYTHONUNBUFFERED": "1", "PROGRESS_BAR": "0"}
 
 
 def _sub_progress_from(line: str):
@@ -183,7 +183,7 @@ def main(argv):
         print(f"no test parts found in {_ROOT / 'tests'}")
         return 1
     total = len(parts)
-    _BAR = FractionBar(total, options=BAR_OPTIONS, env="FAKELLM_BAR")
+    _BAR = FractionBar(total, options=BAR_OPTIONS, env="PROGRESS_BAR")
     _BAR.start()
     results = [run_part(name, command, i, total) for i, (name, command) in enumerate(parts)]
     _BAR.stop()

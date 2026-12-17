@@ -41,7 +41,7 @@ The configuration manager exposes services as named *features* — `discord` (no
 
 | File | Role |
 |---|---|
-| `llm_client.py` | `LLMGatewayClient` singleton for the fakellm gateways (:58000 LLM + :58001 STT) with WOL; module-level `llm` built from `cfg.common.llm_gateway` |
+| `llm_client.py` | `LLMGatewayClient` singleton for the LLM/STT gateways (:58000 LLM + :58001 STT) with WOL; module-level `llm` built from `cfg.common.llm_gateway` |
 | `testlib/progress_bar.py` | colored progress bar engine — see `testlib/test.md` |
 | `testlib/pytest_helpers.py` | pytest glue: `conftest_hooks()` |
 | `test_conf_manager.py` | manual smoke test of cfg access |

@@ -37,7 +37,7 @@ Guidelines for the agents (and humans) working on this code — in this repo and
 
 - Every tunable value is a named constant in the top block of the script.
 - The top block is the review point: per constant, keep it hardcoded or promote it to a `cfg` key (high-level, shareable parameters).
-- Sole exception — test plumbing: the bar on/off toggle (`FAKELLM_BAR`, `PROGRESS_BAR`) and the master runner's child env (`FAKELLM_BAR=0`, `PYTHONUNBUFFERED=1`).
+- Sole exception — test plumbing: the bar on/off toggle (`PROGRESS_BAR`) and the master runner's child env (`PROGRESS_BAR=0`, `PYTHONUNBUFFERED=1`).
 
 ## Clients and contracts (`common/`)
 
@@ -56,19 +56,19 @@ Guidelines for the agents (and humans) working on this code — in this repo and
 | Rule | Detail |
 |---|---|
 | Layout | `<project>/tests/`: pytest `test_*.py` + `__init__.py` + thin `conftest.py` + standalone scripts (`selftest.py`); shared audio fixture: `common/sample.wav`. |
-| conftest | Two lines: `globals().update(conftest_hooks(bar_env="FAKELLM_BAR"))` (submodule conftests insert the root path first). |
+| conftest | Two lines: `globals().update(conftest_hooks(bar_env="PROGRESS_BAR"))` (submodule conftests insert the root path first). |
 | Services running | Tests exercise the real running services; stub the network (`monkeypatch`) only when it is not useful for the case. |
 | Fail, never skip | When the target is missing the test fails with the reason — activate the service, then re-run; `pytest.skip` is banned. Ports/targets from `cfg`; run from the repo root. |
 | Parametrise | One test function run once per value — `@pytest.mark.parametrize("engine", ENGINES)` over discovered values — instead of N copy-pasted tests. |
 | Standalone selftest | Small `Check` runner per check; one `[i/N] PASS\|FAIL  name  detail` line each; exit 0 only if all pass. |
-| Master runner | `common/tests/test_all.py` discovers `<project>/tests/` (selftest last), runs each part as an isolated subprocess under one fractional bar (`FAKELLM_BAR=0` for children), filters by part-name args, prints `N/M passed - failed: ...`. |
+| Master runner | `common/tests/test_all.py` discovers `<project>/tests/` (selftest last), runs each part as an isolated subprocess under one fractional bar (`PROGRESS_BAR=0` for children), filters by part-name args, prints `N/M passed - failed: ...`. |
 | Every runner | Final one-line summary + proper exit code (0 = all passed). |
 | Who runs them | Hand the test command to the user for the final check; the agent runs tests itself only when it needs to check or probe. |
 
 ## Progress bar (`testlib/`)
 
 - pytest: `conftest_hooks(bar_env=...)` in the conftest + optional module-level `BAR_OPTIONS`; auto-on for a TTY, `<env>=1/0` forces on/off.
-- Standalone: `ProgressBar(total, options=..., env="FAKELLM_BAR")` then `start / begin(i, name) / record("ok"|"fail") / say(line) / stop / redraw(end="\n")`.
+- Standalone: `ProgressBar(total, options=..., env="PROGRESS_BAR")` then `start / begin(i, name) / record("ok"|"fail") / say(line) / stop / redraw(end="\n")`.
 - Detail lines keep the `[i/N] STATUS  name  detail` format so a runner can parse progress from them.
 - `FractionBar` (`common/tests/test_all.py`) shows the subclass pattern: the current cell fills from a child's own progress.
 - Full API: `testlib/test.md`.

@@ -1,6 +1,6 @@
 # testlib/ — shared colored progress bar + pytest glue
 
-Stdlib-only engine + pytest glue shared across projects (Python 3.8+ for the bar, pytest for the glue). Reference hosts: the fakellm suite (`tests/conftest.py` for pytest, `tests/selftest.py` standalone, `common/tests/test_all.py` master runner — a `FractionBar` subclass streaming child progress into the bar).
+Stdlib-only engine + pytest glue shared across projects (Python 3.8+ for the bar, pytest for the glue). Reference hosts: the reference suite (`tests/conftest.py` for pytest, `tests/selftest.py` standalone, `common/tests/test_all.py` master runner — a `FractionBar` subclass streaming child progress into the bar).
 
 ## Files
 
@@ -15,7 +15,7 @@ Stdlib-only engine + pytest glue shared across projects (Python 3.8+ for the bar
 ```python
 from common.testlib.pytest_helpers import conftest_hooks
 
-globals().update(conftest_hooks(bar_env="FAKELLM_BAR"))
+globals().update(conftest_hooks(bar_env="PROGRESS_BAR"))
 ```
 
 | Parameter | Default | Effect |
@@ -42,7 +42,7 @@ bar.stop()
 bar.redraw(end="\n")
 ```
 
-The fakellm master runner (`common/tests/test_all.py`) subclasses `ProgressBar` as `FractionBar`: the current cell fills fractionally from the child's own progress and turns red on failure.
+The master runner (`common/tests/test_all.py`) subclasses `ProgressBar` as `FractionBar`: the current cell fills fractionally from the child's own progress and turns red on failure.
 
 ## API
 
