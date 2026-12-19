@@ -1073,6 +1073,11 @@ class Utils:
 
     @staticmethod
     @feature("code27_bridge")
+    def code27_set_volume(volume: int, timeout: int = 30):
+        return Utils._code27_post("volume", {"volume": volume}, timeout)
+
+    @staticmethod
+    @feature("code27_bridge")
     @requires_screen()
     def code27_listen(timeout: int = 30):
         return Utils._code27_post("listen", {}, timeout)
@@ -1141,3 +1146,4 @@ if __name__ == "__main__":
     # print(Utils.code27_get_screen())
     # print(Utils.code27_get_state())
     # Utils.code27_set_live_mode()
+    # print(Utils.code27_set_volume(50))
