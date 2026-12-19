@@ -58,6 +58,7 @@ Guidelines for the agents (and humans) working on this code — in this repo and
 | Layout | `<project>/tests/`: pytest `test_*.py` + `__init__.py` + thin `conftest.py` + standalone scripts (`selftest.py`); shared audio fixture: `common/sample.wav`. |
 | conftest | Two lines: `globals().update(conftest_hooks(bar_env="PROGRESS_BAR"))` (submodule conftests insert the root path first). |
 | Services running | Tests exercise the real running services; stub the network (`monkeypatch`) only when it is not useful for the case. |
+| Web-interface tests | Isolated mock instance: patch `cfg.config_dir` to `<config_dir>/mock/` (never a sibling `-test` dir), seed its JSON data, serve a fixed test port; drive the UI headless — video and failure screenshots under `mock/artifacts/`. |
 | Fail, never skip | When the target is missing the test fails with the reason — activate the service, then re-run; `pytest.skip` is banned. Ports/targets from `cfg`; run from the repo root. |
 | Parametrise | One test function run once per value — `@pytest.mark.parametrize("engine", ENGINES)` over discovered values — instead of N copy-pasted tests. |
 | Standalone selftest | Small `Check` runner per check; one `[i/N] PASS\|FAIL  name  detail` line each; exit 0 only if all pass. |
