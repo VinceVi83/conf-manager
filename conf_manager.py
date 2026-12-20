@@ -914,27 +914,51 @@ class Utils:
 
 
     @staticmethod
-    @feature("wol", default=False)
-    def shutdown_pc() -> bool:
+    def _activity_post(endpoint: str, params: dict | None = None) -> bool:
         gw = getattr(cfg.common, "llm_gateway", None)
         if gw is None:
-            logger.error("shutdown_pc: cfg.common.llm_gateway missing")
+            logger.error("%s: cfg.common.llm_gateway missing", endpoint)
             return False
 
         ip = getattr(gw, "server_ip", None)
         port = getattr(gw, "activity_port", None)
         if not ip or not port:
-            logger.error("shutdown_pc: server_ip/activity_port missing")
+            logger.error("%s: server_ip/activity_port missing", endpoint)
             return False
 
         try:
-            r = requests.post(f"http://{ip}:{port}/wol-ack", timeout=5)
+            r = requests.post(f"http://{ip}:{port}/{endpoint}", params=params, timeout=5)
             r.raise_for_status()
-            logger.info("shutdown_pc OK: /wol-ack sent to %s:%s (suspend on inactivity)", ip, port)
+            logger.info("%s OK: /%s sent to %s:%s", endpoint, endpoint, ip, port)
             return True
         except requests.exceptions.RequestException as e:
-            logger.error("shutdown_pc: %s", e)
+            logger.error("%s: %s", endpoint, e)
             return False
+
+    @staticmethod
+    @feature("wol", default=False)
+    def shutdown_pc() -> bool:
+        return Utils._activity_post("wol-ack")
+
+    @staticmethod
+    @feature("wol", default=False)
+    def keep_alive() -> bool:
+        return Utils._activity_post("keep-alive")
+
+    @staticmethod
+    @feature("wol", default=False)
+    def set_idle_threshold(seconds: int) -> bool:
+        return Utils._activity_post("idle-threshold", params={"seconds": seconds})
+
+    @staticmethod
+    @feature("wol", default=False)
+    def reset_idle_threshold() -> bool:
+        return Utils._activity_post("idle-threshold/reset")
+
+    @staticmethod
+    @feature("wol", default=False)
+    def stop_monitor_inactivity() -> bool:
+        return Utils._activity_post("monitor-inactivity/stop")
 
     @staticmethod
     @feature("dynamic_mcp", default='')
