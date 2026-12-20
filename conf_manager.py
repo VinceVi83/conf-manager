@@ -95,6 +95,7 @@ FEATURES = {
     'agenda':        ['common.agenda_task.host', 'common.agenda_task.port'],
     'code27_bridge': ['common.code27.ip', 'common.code27.bridge_ip', 'common.code27.bridge_port'],
     'wol':           ['common.llm_gateway.server_mac', 'common.llm_gateway.wakeup_port', 'common.llm_gateway.server_ip', 'common.llm_gateway.port'],
+    'owui':          ['common.owui.url', 'common.owui.token', 'common.owui.model'],
 }
 
 _feature_status: dict[str, dict] = {}

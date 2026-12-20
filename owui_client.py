@@ -1,0 +1,271 @@
+"""Client for the OpenWebUI API: chats and completions, with server-side conversation memory.
+
+The OpenWebUI instance keeps each conversation's history; the bot stays stateless.
+Owns the channel-topic conventions binding a channel to its conversation ('[OW:<token>]'
+chat title, 'OWToken: <token>' topic pair) and the conversation flow (resolve/ask/
+forward_choice). The OpenWebUI PC may be suspended: like llm_client, each request checks
+the PC is present, wakes it once via WOL and re-arms its inactivity suspend after the wake.
+Configuration comes from the 'owui' section of alisu_config (cfg.common.owui).
+"""
+
+import asyncio
+import logging
+import re
+import secrets
+import socket
+import time
+import uuid
+from urllib.parse import urlparse
+
+import httpx
+
+try:
+    from common.conf_manager import cfg, feature, Utils  # type: ignore
+except ImportError:
+    from conf_manager import cfg, feature, Utils  # type: ignore
+
+logger = logging.getLogger(__name__)
+
+# Fixed in code (not configurable via config.yaml).
+OWUI_TIMEOUT = 120.0
+OWUI_COMPLETIONS_PATH = '/api/v1/chat/completions'
+OWUI_WAKEUP_TIMEOUT = 60.0
+OWUI_WAKEUP_POLL_INTERVAL = 2.0
+OWUI_TOKEN_PATTERN = r'(?i)\bOWToken\s*:\s*([0-9A-Za-z]+)'
+# Topic temperature: 0.7 when the header does not mention it, 0.6 when the value is invalid.
+OWUI_TEMPERATURE_DEFAULT = 0.7
+OWUI_TEMPERATURE_FALLBACK = 0.6
+
+
+class OpenWebUI:
+    """Singleton client for the OpenWebUI API (chats + completions), its channel-topic conventions and PC presence/WOL handling."""
+
+    _instance = None
+
+    def __new__(cls, *args, **kwargs):
+        if cls._instance is None:
+            cls._instance = super().__new__(cls)
+        return cls._instance
+
+    def __init__(self, timeout=OWUI_TIMEOUT):
+        if getattr(self, '_initialized', False):
+            return
+        self.base_url = cfg.common.owui.url
+        self.token = cfg.common.owui.token
+        self.default_model = cfg.common.owui.model
+        self.timeout = timeout
+        parsed = urlparse(self.base_url)
+        self.host = parsed.hostname
+        self.port = parsed.port or (443 if parsed.scheme == 'https' else 80)
+        self._wol_sent = False
+        self._initialized = True
+        if not self.token:
+            logger.warning('OWUI_TOKEN is empty: set it in the owui section of alisu_config/config.yaml')
+
+    # --- PC presence (the OpenWebUI PC can be suspended) ---
+
+    def _tcp_check(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.settimeout(2)
+            return s.connect_ex((self.host, self.port)) == 0
+
+    async def _ensure_online(self):
+        """Reachable-PC check; wakes it once via WOL, then re-arms its inactivity suspend."""
+        if await asyncio.to_thread(self._tcp_check):
+            self._wol_sent = False
+            return True
+        if not self._wol_sent:
+            # No WOL configured: send_wol returns False, then the request is skipped.
+            if not await asyncio.to_thread(Utils.send_wol):
+                logger.warning('OpenWebUI PC offline and WOL unavailable: request not sent')
+                return False
+            self._wol_sent = True
+        deadline = time.monotonic() + OWUI_WAKEUP_TIMEOUT
+        while time.monotonic() < deadline:
+            await asyncio.sleep(OWUI_WAKEUP_POLL_INTERVAL)
+            if await asyncio.to_thread(self._tcp_check):
+                self._wol_sent = False
+                # Suspend again when the PC goes idle (server inactivity monitor).
+                await asyncio.to_thread(Utils.shutdown_pc)
+                return True
+        logger.warning(f'OpenWebUI PC did not wake up within {OWUI_WAKEUP_TIMEOUT:.0f}s')
+        return False
+
+    async def _request(self, method, path, **kwargs):
+        if not await self._ensure_online():
+            raise ConnectionError('OpenWebUI PC offline (wake unavailable or timed out)')
+        url = f'{self.base_url.rstrip("/")}{path}'
+        headers = {'Authorization': f'Bearer {self.token}'}
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            response = await client.request(method, url, headers=headers, **kwargs)
+            response.raise_for_status()
+            if not response.content:
+                return {}
+            return response.json()
+
+    @staticmethod
+    def _chat_title(chat):
+        if not isinstance(chat, dict):
+            return ''
+        for key in ('title', 'name'):
+            value = chat.get(key)
+            if isinstance(value, str) and value:
+                return value
+        inner = chat.get('chat')
+        if isinstance(inner, dict):
+            return inner.get('title') or inner.get('name') or ''
+        return ''
+
+    async def find_chat_by_token(self, ow_token):
+        """Find the conversation whose title starts with '[OW:<token>]'."""
+        chats = await self._request('GET', '/api/v1/chats/')
+        prefix = f'[OW:{ow_token}]'
+        if not isinstance(chats, list):
+            return None
+        for chat in chats:
+            if self._chat_title(chat).startswith(prefix):
+                return chat.get('id')
+        return None
+
+    async def create_chat(self, ow_token, channel_name):
+        """Create a conversation titled '[OW:<token>] <channel_name>'."""
+        title = f'[OW:{ow_token}] {channel_name}'
+        data = await self._request('POST', '/api/v1/chats/new', json={'chat': {'title': title, 'messages': []}})
+        if isinstance(data, dict):
+            return data.get('id')
+        return None
+
+    @feature('owui', default='')
+    async def call(self, chat_id, system_prompt='', user_content='', model=None, temperature=0.7, web_search=False):
+        """Send a user message to a conversation; OpenWebUI keeps the history server-side."""
+        # Chain the new message onto the conversation's last one so the full
+        # context is preserved without the bot storing any state.
+        parent_id = None
+        try:
+            chat_data = await self._request('GET', f'/api/v1/chats/{chat_id}')
+            history = (chat_data.get('chat') or {}).get('history') or {}
+            parent_id = history.get('currentId')
+        except Exception as e:
+            logger.warning(f'Could not read chat {chat_id} for message chaining: {e}')
+
+        user_msg_id = str(uuid.uuid4())
+        assistant_msg_id = str(uuid.uuid4())
+        messages = []
+        if system_prompt:
+            messages.append({'role': 'system', 'content': system_prompt})
+        messages.append({'id': user_msg_id, 'role': 'user', 'content': user_content, 'parentId': parent_id})
+        params = {'temperature': temperature}
+        payload = {
+            'model': model or self.default_model,
+            'chat_id': chat_id,
+            'id': assistant_msg_id,
+            'parent_id': parent_id,
+            'user_message': {'id': user_msg_id, 'parentId': parent_id, 'role': 'user', 'content': user_content},
+            'messages': messages,
+            'params': params,
+            'stream': False,
+        }
+        if web_search:
+            # No session_id in these requests: legacy mode runs the features search before answering.
+            params['function_calling'] = 'legacy'
+            payload['features'] = {'web_search': True}
+        data = await self._request('POST', OWUI_COMPLETIONS_PATH, json=payload)
+        if isinstance(data, dict):
+            choices = data.get('choices')
+            if isinstance(choices, list) and choices:
+                choice = choices[0] if isinstance(choices[0], dict) else {}
+                message = choice.get('message') if isinstance(choice.get('message'), dict) else {}
+                return (message.get('content') or choice.get('text') or '').strip()
+        return ''
+
+    # --- Channel topic conventions ---
+
+    @staticmethod
+    def extract_token(topic):
+        header = (topic or '').partition('---')[0]
+        match = re.search(OWUI_TOKEN_PATTERN, header)
+        return match.group(1) if match else None
+
+    @staticmethod
+    def inject_token(topic, ow_token):
+        # The topic is public: only the conversation token goes there, never the API key.
+        header, separator, system_prompt = (topic or '').partition('---')
+        header = header.rstrip().rstrip('|').rstrip()
+        token_pair = f'OWToken: {ow_token}'
+        new_header = f'{header} | {token_pair}' if header else token_pair
+        return f'{new_header} {separator}{system_prompt}' if separator else new_header
+
+    @staticmethod
+    def remove_token(topic):
+        header, separator, system_prompt = (topic or '').partition('---')
+        kept = []
+        for item in header.split('|'):
+            key, colon, _ = item.partition(':')
+            if colon and key.strip().lower() == 'owtoken':
+                continue
+            item = item.strip()
+            if item:
+                kept.append(item)
+        new_header = ' | '.join(kept)
+        if separator:
+            return f'{new_header} {separator}{system_prompt}' if new_header else f'{separator}{system_prompt}'
+        return new_header
+
+    def topic_params(self, topic):
+        header, _, prompt = (topic or '').partition('---')
+        settings = {}
+        for item in header.split('|'):
+            key, colon, value = item.partition(':')
+            if colon:
+                settings[key.strip().lower()] = value.strip()
+        system_prompt = f'{prompt.strip()} {settings.get("soul", "")}'.strip()
+        model = settings.get('model') or self.default_model
+        temperature = OWUI_TEMPERATURE_DEFAULT
+        if 'temperature' in header.lower():
+            try:
+                temperature = float(settings.get('temperature', OWUI_TEMPERATURE_FALLBACK))
+            except ValueError:
+                temperature = OWUI_TEMPERATURE_FALLBACK
+        web_search = settings.get('websearch', '').lower() == 'true'
+        return system_prompt, model, temperature, web_search
+
+    # --- Conversation flow ---
+
+    async def resolve(self, topic, channel_name):
+        """Find the topic's conversation or create one; returns (chat_id, new_topic).
+
+        new_topic carries a fresh token to inject when the topic had none yet.
+        Raises on OpenWebUI failure.
+        """
+        ow_token = self.extract_token(topic)
+        chat_id = None
+        if ow_token:
+            try:
+                chat_id = await self.find_chat_by_token(ow_token)
+            except Exception as e:
+                logger.error(f'OpenWebUI chat lookup failed (OW:{ow_token}): {e}')
+        if chat_id:
+            return chat_id, None
+        token = ow_token or secrets.token_hex(6)
+        chat_id = await self.create_chat(token, channel_name)
+        if not chat_id:
+            raise RuntimeError('invalid conversation response')
+        return chat_id, (self.inject_token(topic, token) if not ow_token else None)
+
+    async def ask(self, chat_id, topic, content):
+        """Send content to a conversation, with the parameters carried by the topic."""
+        system_prompt, model, temperature, web_search = self.topic_params(topic)
+        return await self.call(chat_id, system_prompt, content, model, temperature, web_search)
+
+    async def forward_choice(self, topic, choice, channel_id=None):
+        """Send a poll choice to the topic's conversation; no-op when it has none."""
+        system_prompt, model, temperature, web_search = self.topic_params(topic)
+        ow_token = self.extract_token(topic)
+        chat_id = await self.find_chat_by_token(ow_token) if ow_token else None
+        if not chat_id:
+            logger.warning(f'No OpenWebUI conversation found for poll choice (channel {channel_id})')
+            return
+        await self.call(chat_id, system_prompt, choice, model, temperature, web_search)
+
+
+owui = OpenWebUI()
