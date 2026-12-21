@@ -1,12 +1,4 @@
-"""Client for the OpenWebUI API: chats and completions, with server-side conversation memory.
-
-The OpenWebUI instance keeps each conversation's history; the bot stays stateless.
-Owns the channel-topic conventions binding a channel to its conversation ('[OW:<token>]'
-chat title, 'OWToken: <token>' topic pair) and the conversation flow (resolve/ask/
-forward_choice). The OpenWebUI PC may be suspended: like llm_client, each request checks
-the PC is present, wakes it once via WOL and re-arms its inactivity suspend after the wake.
-Configuration comes from the 'owui' section of alisu_config (cfg.common.owui).
-"""
+"""Client for the OpenWebUI API: chats and completions, with server-side conversation memory."""
 
 import asyncio
 import logging
@@ -26,13 +18,12 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
-# Fixed in code (not configurable via config.yaml).
 OWUI_TIMEOUT = 120.0
 OWUI_COMPLETIONS_PATH = '/api/v1/chat/completions'
-OWUI_WAKEUP_TIMEOUT = 60.0
+OWUI_WAKEUP_TIMEOUT = 180.0
 OWUI_WAKEUP_POLL_INTERVAL = 2.0
+OWUI_IDLE_THRESHOLD_S = 600
 OWUI_TOKEN_PATTERN = r'(?i)\bOWToken\s*:\s*([0-9A-Za-z]+)'
-# Topic temperature: 0.7 when the header does not mention it, 0.6 when the value is invalid.
 OWUI_TEMPERATURE_DEFAULT = 0.7
 OWUI_TEMPERATURE_FALLBACK = 0.6
 
@@ -62,20 +53,16 @@ class OpenWebUI:
         if not self.token:
             logger.warning('OWUI_TOKEN is empty: set it in the owui section of alisu_config/config.yaml')
 
-    # --- PC presence (the OpenWebUI PC can be suspended) ---
-
     def _tcp_check(self):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             s.settimeout(2)
             return s.connect_ex((self.host, self.port)) == 0
 
     async def _ensure_online(self):
-        """Reachable-PC check; wakes it once via WOL, then re-arms its inactivity suspend."""
         if await asyncio.to_thread(self._tcp_check):
             self._wol_sent = False
             return True
         if not self._wol_sent:
-            # No WOL configured: send_wol returns False, then the request is skipped.
             if not await asyncio.to_thread(Utils.send_wol):
                 logger.warning('OpenWebUI PC offline and WOL unavailable: request not sent')
                 return False
@@ -85,9 +72,11 @@ class OpenWebUI:
             await asyncio.sleep(OWUI_WAKEUP_POLL_INTERVAL)
             if await asyncio.to_thread(self._tcp_check):
                 self._wol_sent = False
-                # Suspend again when the PC goes idle (server inactivity monitor).
+                await asyncio.to_thread(Utils.keep_alive)
+                await asyncio.to_thread(Utils.set_idle_threshold, OWUI_IDLE_THRESHOLD_S)
                 await asyncio.to_thread(Utils.shutdown_pc)
                 return True
+        await asyncio.to_thread(Utils.keep_alive)
         logger.warning(f'OpenWebUI PC did not wake up within {OWUI_WAKEUP_TIMEOUT:.0f}s')
         return False
 
@@ -117,7 +106,6 @@ class OpenWebUI:
         return ''
 
     async def find_chat_by_token(self, ow_token):
-        """Find the conversation whose title starts with '[OW:<token>]'."""
         chats = await self._request('GET', '/api/v1/chats/')
         prefix = f'[OW:{ow_token}]'
         if not isinstance(chats, list):
@@ -128,7 +116,6 @@ class OpenWebUI:
         return None
 
     async def create_chat(self, ow_token, channel_name):
-        """Create a conversation titled '[OW:<token>] <channel_name>'."""
         title = f'[OW:{ow_token}] {channel_name}'
         data = await self._request('POST', '/api/v1/chats/new', json={'chat': {'title': title, 'messages': []}})
         if isinstance(data, dict):
@@ -137,9 +124,6 @@ class OpenWebUI:
 
     @feature('owui', default='')
     async def call(self, chat_id, system_prompt='', user_content='', model=None, temperature=0.7, web_search=False):
-        """Send a user message to a conversation; OpenWebUI keeps the history server-side."""
-        # Chain the new message onto the conversation's last one so the full
-        # context is preserved without the bot storing any state.
         parent_id = None
         try:
             chat_data = await self._request('GET', f'/api/v1/chats/{chat_id}')
@@ -166,7 +150,6 @@ class OpenWebUI:
             'stream': False,
         }
         if web_search:
-            # No session_id in these requests: legacy mode runs the features search before answering.
             params['function_calling'] = 'legacy'
             payload['features'] = {'web_search': True}
         data = await self._request('POST', OWUI_COMPLETIONS_PATH, json=payload)
@@ -178,8 +161,6 @@ class OpenWebUI:
                 return (message.get('content') or choice.get('text') or '').strip()
         return ''
 
-    # --- Channel topic conventions ---
-
     @staticmethod
     def extract_token(topic):
         header = (topic or '').partition('---')[0]
@@ -188,7 +169,6 @@ class OpenWebUI:
 
     @staticmethod
     def inject_token(topic, ow_token):
-        # The topic is public: only the conversation token goes there, never the API key.
         header, separator, system_prompt = (topic or '').partition('---')
         header = header.rstrip().rstrip('|').rstrip()
         token_pair = f'OWToken: {ow_token}'
@@ -229,14 +209,7 @@ class OpenWebUI:
         web_search = settings.get('websearch', '').lower() == 'true'
         return system_prompt, model, temperature, web_search
 
-    # --- Conversation flow ---
-
     async def resolve(self, topic, channel_name):
-        """Find the topic's conversation or create one; returns (chat_id, new_topic).
-
-        new_topic carries a fresh token to inject when the topic had none yet.
-        Raises on OpenWebUI failure.
-        """
         ow_token = self.extract_token(topic)
         chat_id = None
         if ow_token:
@@ -253,12 +226,10 @@ class OpenWebUI:
         return chat_id, (self.inject_token(topic, token) if not ow_token else None)
 
     async def ask(self, chat_id, topic, content):
-        """Send content to a conversation, with the parameters carried by the topic."""
         system_prompt, model, temperature, web_search = self.topic_params(topic)
         return await self.call(chat_id, system_prompt, content, model, temperature, web_search)
 
     async def forward_choice(self, topic, choice, channel_id=None):
-        """Send a poll choice to the topic's conversation; no-op when it has none."""
         system_prompt, model, temperature, web_search = self.topic_params(topic)
         ow_token = self.extract_token(topic)
         chat_id = await self.find_chat_by_token(ow_token) if ow_token else None
