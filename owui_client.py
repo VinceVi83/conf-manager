@@ -21,6 +21,8 @@ logger = logging.getLogger(__name__)
 OWUI_TIMEOUT = 120.0
 OWUI_COMPLETIONS_PATH = '/api/v1/chat/completions'
 OWUI_FILES_PATH = '/api/v1/files/'
+# The plain list endpoint skips foldered chats; include_folders keeps them visible.
+OWUI_CHATS_LIST_PATH = '/api/v1/chats/?include_folders=true'
 OWUI_WAKEUP_TIMEOUT = 180.0
 OWUI_WAKEUP_POLL_INTERVAL = 2.0
 OWUI_WOL_RESEND_INTERVAL = 5.0
@@ -36,7 +38,7 @@ OWUI_DEFAULT_SYSTEM_PROMPT = (
 
 
 class OpenWebUI:
-    """Singleton client for the OpenWebUI API (chats + completions), its channel-topic conventions and PC presence/WOL handling."""
+    """Singleton client for the OpenWebUI API (chats + completions + chat folders), its channel-topic conventions and PC presence/WOL handling."""
 
     _instance = None
 
@@ -56,6 +58,7 @@ class OpenWebUI:
         self.host = parsed.hostname
         self.port = parsed.port or (443 if parsed.scheme == 'https' else 80)
         self._wol_sent = False
+        self._folder_id_cache = {}
         self._initialized = True
         if not self.token:
             logger.warning('OWUI_TOKEN is empty: set it in the owui section of alisu_config/config.yaml')
@@ -125,21 +128,85 @@ class OpenWebUI:
         return ''
 
     async def find_chat_by_token(self, ow_token):
-        chats = await self._request('GET', '/api/v1/chats/')
-        prefix = f'[OW:{ow_token}]'
+        chats = await self._request('GET', OWUI_CHATS_LIST_PATH)
         if not isinstance(chats, list):
             return None
+        legacy_prefix = f'[OW:{ow_token}]'
+        spaced_prefix = f'{ow_token} '
         for chat in chats:
-            if self._chat_title(chat).startswith(prefix):
+            title = self._chat_title(chat)
+            if title == ow_token or title.startswith(legacy_prefix) or title.startswith(spaced_prefix):
                 return chat.get('id')
         return None
 
     async def create_chat(self, ow_token, channel_name):
-        title = f'[OW:{ow_token}] {channel_name}'
-        data = await self._request('POST', '/api/v1/chats/new', json={'chat': {'title': title, 'messages': []}})
-        if isinstance(data, dict):
-            return data.get('id')
-        return None
+        # The title is the token alone: unique per channel, without the old
+        # '[OW:token] channel' wrapper. channel_name is kept for API compatibility.
+        data = await self._request('POST', '/api/v1/chats/new', json={'chat': {'title': ow_token, 'messages': []}})
+        if not isinstance(data, dict):
+            return None
+        chat_id = data.get('id')
+        if chat_id:
+            try:
+                folder_id = await self.ensure_folder()
+                await self.set_chat_folder(chat_id, folder_id)
+            except Exception as e:
+                logger.warning(f'Could not file chat {chat_id} into the OpenWebUI folder: {e}')
+        return chat_id
+
+    async def ensure_folder(self, name=None):
+        """Find (or create) a chat folder by name, case-insensitive; results are cached."""
+        name = name or getattr(cfg.common.owui, 'folder', 'Discord')
+        key = name.strip().lower()
+        if key in self._folder_id_cache:
+            return self._folder_id_cache[key]
+        folders = await self._request('GET', '/api/v1/folders/')
+        if isinstance(folders, list):
+            for folder in folders:
+                if isinstance(folder, dict) and str(folder.get('name', '')).strip().lower() == key:
+                    self._folder_id_cache[key] = folder.get('id')
+                    return folder.get('id')
+        created = await self._request('POST', '/api/v1/folders/', json={'name': name})
+        folder_id = created.get('id') if isinstance(created, dict) else None
+        if not folder_id:
+            raise RuntimeError(f'OpenWebUI folder creation failed for {name}')
+        self._folder_id_cache[key] = folder_id
+        return folder_id
+
+    async def set_chat_folder(self, chat_id, folder_id):
+        """Move a chat into a folder."""
+        await self._request('POST', f'/api/v1/chats/{chat_id}/folder', json={'folder_id': folder_id})
+
+    async def rename_chat(self, chat_id, title):
+        await self._request('POST', f'/api/v1/chats/{chat_id}', json={'chat': {'title': title}})
+
+    async def move_bridge_chats_to_folder(self):
+        """One-shot cleanup: rename legacy '[OW:token] channel' chats to the token
+        alone and file them into the bridge folder."""
+        folder_id = await self.ensure_folder()
+        chats = await self._request('GET', OWUI_CHATS_LIST_PATH)
+        if not isinstance(chats, list):
+            return 0
+        moved = 0
+        for chat in chats:
+            if not isinstance(chat, dict):
+                continue
+            title = self._chat_title(chat)
+            if not title.startswith('[OW:'):
+                continue
+            chat_id = chat.get('id')
+            try:
+                if ']' in title:
+                    token_part = title[len('[OW:'):title.index(']')].strip()
+                    if token_part:
+                        await self.rename_chat(chat_id, token_part)
+                await self.set_chat_folder(chat_id, folder_id)
+                moved += 1
+            except Exception as e:
+                logger.warning(f'Bridge chat migration failed for {chat_id}: {e}')
+        if moved:
+            logger.info(f'Migrated {moved} bridge chat(s) into the OpenWebUI folder.')
+        return moved
 
     @feature('owui', default='')
     async def call(self, chat_id, system_prompt='', user_content='', model=None, temperature=0.7, web_search=False, image_parts=None, tools=None):
