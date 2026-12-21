@@ -39,3 +39,15 @@ code27:
   ip: 10.0.0.45
   bridge_ip: 10.0.0.23
   bridge_port: 18001
+
+# Fake PC registry (placeholder) for future multi-PC support: one entry per
+# PC. 'default' is the existing AI server PC - power actions target its
+# llm_gateway configuration (server_mac / server_ip) until real entries are
+# added with their own server_mac / server_ip / wakeup_port / activity_port.
+pcs:
+  default:
+    desc: Main AI server PC (llm_gateway)
+    server_mac: ''
+    server_ip: ''
+    wakeup_port: ''
+    activity_port: ''
