@@ -18,6 +18,13 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
+# Wake-on-LAN / wakeup-wait tuning: same 180 s window as owui_client
+# (a suspended-PC resume + both gateway ports answering takes ~50 s) and the
+# rpi-proxy 5 s magic-packet resend — a single broadcast can be lost.
+LLM_WAKEUP_TIMEOUT = 180.0
+LLM_WAKEUP_POLL_INTERVAL = 2.0
+LLM_WOL_RESEND_INTERVAL = 5.0
+
 
 def get_llm_config(mode: str = 'instruct'):
     """Per-mode default model/options.
@@ -172,20 +179,42 @@ class LLMGatewayClient:
             s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
             s.sendto(packet, ("255.255.255.255", self.wakeup_port))
 
-    def _ack_wol(self):
-        try:
-            requests.post(f"http://{self.server_ip}:{self.activity_port}/wol-ack", timeout=5)
-            logger.info("wol-ack sent, inactivity monitor re-armed")
-        except requests.RequestException as exc:
-            logger.warning(f"wol-ack failed after wake: {exc}")
+    def _ack_wol(self, retries=3, delay=2.0):
+        """Re-arm the PC inactivity monitor after a wake. Retried: the activity
+        API can still be starting when the gateway ports are already up."""
+        url = f"http://{self.server_ip}:{self.activity_port}/wol-ack"
+        for attempt in range(1, retries + 1):
+            try:
+                response = requests.post(url, timeout=5)
+                response.raise_for_status()
+                logger.info("wol-ack sent, inactivity monitor re-armed")
+                return True
+            except requests.RequestException as exc:
+                if attempt < retries:
+                    time.sleep(delay)
+                else:
+                    logger.warning(
+                        f"wol-ack failed after {retries} attempts (PC awake, "
+                        f"inactivity monitor NOT re-armed): {exc}"
+                    )
+                    return False
 
-    def _wait_for_wakeup(self, timeout=60):
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+    def _wait_for_wakeup(self, timeout=LLM_WAKEUP_TIMEOUT):
+        """Poll both gateway ports, resending the magic packet every
+        LLM_WOL_RESEND_INTERVAL seconds while waiting (one lost broadcast must
+        not leave the PC asleep until the next _ensure_online call)."""
+        deadline = time.monotonic() + timeout
+        last_wol = time.monotonic()
+        while True:
             if self._tcp_check(self.llm_port) and self._tcp_check(self.stt_port):
                 return True
-            time.sleep(2)
-        return False
+            now = time.monotonic()
+            if now >= deadline:
+                return False
+            if now - last_wol >= LLM_WOL_RESEND_INTERVAL:
+                self._send_wol()
+                last_wol = now
+            time.sleep(LLM_WAKEUP_POLL_INTERVAL)
 
     def _ensure_online(self):
         if self._tcp_check(self.llm_port) and self._tcp_check(self.stt_port):
@@ -195,6 +224,9 @@ class LLMGatewayClient:
             self._send_wol()
             self._wol_sent = True
         if not self._wait_for_wakeup():
+            # Reset so the next call re-sends the magic packet immediately
+            # instead of polling silently with _wol_sent stuck at True.
+            self._wol_sent = False
             return False
         self._wol_sent = False
         self._ack_wol()
