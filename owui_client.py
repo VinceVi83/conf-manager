@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 
 OWUI_TIMEOUT = 120.0
 OWUI_COMPLETIONS_PATH = '/api/v1/chat/completions'
+OWUI_FILES_PATH = '/api/v1/files/'
 OWUI_WAKEUP_TIMEOUT = 180.0
 OWUI_WAKEUP_POLL_INTERVAL = 2.0
 OWUI_WOL_RESEND_INTERVAL = 5.0
@@ -27,6 +28,11 @@ OWUI_IDLE_THRESHOLD_S = 600
 OWUI_TOKEN_PATTERN = r'(?i)\bOWToken\s*:\s*([0-9A-Za-z]+)'
 OWUI_TEMPERATURE_DEFAULT = 0.7
 OWUI_TEMPERATURE_FALLBACK = 0.6
+OWUI_DEFAULT_SYSTEM_PROMPT = (
+    'Réponses concises et efficaces, droit au but. Pas de préambule ni de remplissage. '
+    "S'il y a un problème, une ambiguïté ou une information manquante : demander directement ce qui manque, sans détours. "
+    "N'expliquer que si c'est nécessaire pour comprendre la réponse, ou si l'utilisateur le demande."
+)
 
 
 class OpenWebUI:
@@ -136,7 +142,7 @@ class OpenWebUI:
         return None
 
     @feature('owui', default='')
-    async def call(self, chat_id, system_prompt='', user_content='', model=None, temperature=0.7, web_search=False):
+    async def call(self, chat_id, system_prompt='', user_content='', model=None, temperature=0.7, web_search=False, image_parts=None, tools=None):
         parent_id = None
         try:
             chat_data = await self._request('GET', f'/api/v1/chats/{chat_id}')
@@ -147,17 +153,22 @@ class OpenWebUI:
 
         user_msg_id = str(uuid.uuid4())
         assistant_msg_id = str(uuid.uuid4())
+        # Images travel as OpenAI-style multimodal content parts (data URIs),
+        # which OpenWebUI passes through to the model.
+        user_content_payload = user_content
+        if image_parts:
+            user_content_payload = [{'type': 'text', 'text': user_content or ''}] + list(image_parts)
         messages = []
         if system_prompt:
             messages.append({'role': 'system', 'content': system_prompt})
-        messages.append({'id': user_msg_id, 'role': 'user', 'content': user_content, 'parentId': parent_id})
+        messages.append({'id': user_msg_id, 'role': 'user', 'content': user_content_payload, 'parentId': parent_id})
         params = {'temperature': temperature}
         payload = {
             'model': model or self.default_model,
             'chat_id': chat_id,
             'id': assistant_msg_id,
             'parent_id': parent_id,
-            'user_message': {'id': user_msg_id, 'parentId': parent_id, 'role': 'user', 'content': user_content},
+            'user_message': {'id': user_msg_id, 'parentId': parent_id, 'role': 'user', 'content': user_content_payload},
             'messages': messages,
             'params': params,
             'stream': False,
@@ -165,6 +176,8 @@ class OpenWebUI:
         if web_search:
             params['function_calling'] = 'legacy'
             payload['features'] = {'web_search': True}
+        if tools:
+            payload['tools'] = tools
         data = await self._request('POST', OWUI_COMPLETIONS_PATH, json=payload)
         if isinstance(data, dict):
             choices = data.get('choices')
@@ -204,6 +217,28 @@ class OpenWebUI:
             return f'{new_header} {separator}{system_prompt}' if new_header else f'{separator}{system_prompt}'
         return new_header
 
+    @staticmethod
+    def set_topic_option(topic, key, value=''):
+        header, separator, system_prompt = (topic or '').partition('---')
+        parts = [item.strip() for item in header.split('|') if item.strip()]
+        key_l = key.lower()
+        updated = False
+        for i, item in enumerate(parts):
+            item_key, colon, _ = item.partition(':')
+            if colon and item_key.strip().lower() == key_l:
+                if value:
+                    parts[i] = f'{key}: {value}'
+                else:
+                    parts.pop(i)
+                updated = True
+                break
+        if not updated and value:
+            parts.append(f'{key}: {value}')
+        new_header = ' | '.join(parts)
+        if separator:
+            return f'{new_header} {separator}{system_prompt}' if new_header else f'{separator}{system_prompt}'
+        return new_header
+
     def topic_params(self, topic):
         header, _, prompt = (topic or '').partition('---')
         settings = {}
@@ -212,6 +247,8 @@ class OpenWebUI:
             if colon:
                 settings[key.strip().lower()] = value.strip()
         system_prompt = f'{prompt.strip()} {settings.get("soul", "")}'.strip()
+        if not system_prompt:
+            system_prompt = self.default_system_prompt()
         model = settings.get('model') or self.default_model
         temperature = OWUI_TEMPERATURE_DEFAULT
         if 'temperature' in header.lower():
@@ -220,7 +257,41 @@ class OpenWebUI:
             except ValueError:
                 temperature = OWUI_TEMPERATURE_FALLBACK
         web_search = settings.get('websearch', '').lower() == 'true'
-        return system_prompt, model, temperature, web_search
+        tools = [
+            item.strip() for item in settings.get('tools', '').split(',')
+            if item.strip() and item.strip().lower() != 'none'
+        ]
+        return system_prompt, model, temperature, web_search, tools
+
+    @staticmethod
+    def default_system_prompt():
+        agents = getattr(cfg, 'agents', None)
+        return (getattr(agents, 'default', '') or OWUI_DEFAULT_SYSTEM_PROMPT).strip()
+
+    @staticmethod
+    def normalize_topic(topic):
+        topic = topic or ''
+        header, separator, prompt = topic.partition('---')
+        parts = [item.strip() for item in header.split('|') if item.strip()]
+        keys = {item.partition(':')[0].strip().lower() for item in parts if ':' in item}
+        changed = False
+        if 'websearch' not in keys:
+            parts.append('websearch: false')
+            changed = True
+        if 'tools' not in keys:
+            parts.append('tools: none')
+            changed = True
+        if not prompt.strip():
+            changed = True
+        if not changed:
+            return topic, False
+        new_header = ' | '.join(parts)
+        if prompt.strip():
+            new_topic = f'{new_header} {separator}{prompt}' if separator else new_header
+        else:
+            default_prompt = OpenWebUI.default_system_prompt()
+            new_topic = f'{new_header} --- {default_prompt}' if new_header else f'--- {default_prompt}'
+        return new_topic, True
 
     async def resolve(self, topic, channel_name):
         ow_token = self.extract_token(topic)
@@ -238,12 +309,38 @@ class OpenWebUI:
             raise RuntimeError('invalid conversation response')
         return chat_id, (self.inject_token(topic, token) if not ow_token else None)
 
-    async def ask(self, chat_id, topic, content):
-        system_prompt, model, temperature, web_search = self.topic_params(topic)
-        return await self.call(chat_id, system_prompt, content, model, temperature, web_search)
+    async def ask(self, chat_id, topic, content, image_parts=None):
+        system_prompt, model, temperature, web_search, tools = self.topic_params(topic)
+        return await self.call(chat_id, system_prompt, content, model, temperature, web_search, image_parts, tools)
+
+    async def upload_file(self, filename, data):
+        payload = await self._request('POST', OWUI_FILES_PATH, files={'file': (filename, data)})
+        file_id = payload.get('id') if isinstance(payload, dict) else None
+        if not file_id:
+            raise RuntimeError(f'OpenWebUI file upload failed for {filename}')
+        return file_id
+
+    async def list_tools(self):
+        data = await self._request('GET', '/api/v1/tools/')
+        if not isinstance(data, list):
+            return []
+        tools = []
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            tool_id = item.get('id')
+            if not tool_id:
+                continue
+            meta = item.get('meta') if isinstance(item.get('meta'), dict) else {}
+            tools.append({
+                'id': tool_id,
+                'name': item.get('name') or meta.get('name') or tool_id,
+                'description': (meta.get('description') or '').strip(),
+            })
+        return tools
 
     async def forward_choice(self, topic, choice, channel_id=None):
-        system_prompt, model, temperature, web_search = self.topic_params(topic)
+        system_prompt, model, temperature, web_search, _tools = self.topic_params(topic)
         ow_token = self.extract_token(topic)
         chat_id = await self.find_chat_by_token(ow_token) if ow_token else None
         if not chat_id:
