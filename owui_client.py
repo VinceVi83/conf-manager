@@ -22,6 +22,7 @@ OWUI_TIMEOUT = 120.0
 OWUI_COMPLETIONS_PATH = '/api/v1/chat/completions'
 OWUI_WAKEUP_TIMEOUT = 180.0
 OWUI_WAKEUP_POLL_INTERVAL = 2.0
+OWUI_WOL_RESEND_INTERVAL = 5.0
 OWUI_IDLE_THRESHOLD_S = 600
 OWUI_TOKEN_PATTERN = r'(?i)\bOWToken\s*:\s*([0-9A-Za-z]+)'
 OWUI_TEMPERATURE_DEFAULT = 0.7
@@ -68,7 +69,8 @@ class OpenWebUI:
                 return False
             self._wol_sent = True
         deadline = time.monotonic() + OWUI_WAKEUP_TIMEOUT
-        while time.monotonic() < deadline:
+        last_wol = time.monotonic()
+        while True:
             await asyncio.sleep(OWUI_WAKEUP_POLL_INTERVAL)
             if await asyncio.to_thread(self._tcp_check):
                 self._wol_sent = False
@@ -76,6 +78,17 @@ class OpenWebUI:
                 await asyncio.to_thread(Utils.set_idle_threshold, OWUI_IDLE_THRESHOLD_S)
                 await asyncio.to_thread(Utils.shutdown_pc)
                 return True
+            now = time.monotonic()
+            if now - last_wol >= OWUI_WOL_RESEND_INTERVAL:
+                # Resend the magic packet while waiting (one lost broadcast
+                # must not waste the whole wakeup window), rpi-proxy convention.
+                await asyncio.to_thread(Utils.send_wol)
+                last_wol = now
+            if now >= deadline:
+                break
+        # Reset so the next call re-sends the magic packet immediately instead
+        # of polling silently with _wol_sent stuck at True.
+        self._wol_sent = False
         await asyncio.to_thread(Utils.keep_alive)
         logger.warning(f'OpenWebUI PC did not wake up within {OWUI_WAKEUP_TIMEOUT:.0f}s')
         return False
